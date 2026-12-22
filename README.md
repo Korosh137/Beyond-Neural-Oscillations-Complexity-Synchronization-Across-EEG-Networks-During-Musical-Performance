@@ -28,7 +28,7 @@ paper = fullfile(M,'UNIFIED_PUBLICATION','REVISION_9');
 
 The folder `paper` contains the figures, tables and `Revision9_checks.csv`. The variable `Z` gives the path to the full results ZIP. The [reproduction guide](./README_Music_EEG.md) maps each figure and table to its output file and explains how to check 59 reported values, resume an interrupted run or rebuild tables from existing results.
 
-The older `Music_EEG_Main_Analysis.m` lacks the observed-minus-surrogate tests in Table S1. Use `Music2` for all results reported here. The [supplementary launcher](./Music_EEG_Supplementary_Analysis.m) calls the same file in supplementary mode.
+The [original main command](./Music_EEG_Main_Analysis.m) runs the same full analysis. The [supplementary command](./Music_EEG_Supplementary_Analysis.m) runs only the supplementary workflow. Both read their settings from the adjacent `Music2.m`.
 
 ## Data access and license
 

@@ -14,7 +14,7 @@ Run [Music2.m](./Music2.m) once to generate the numerical results, Table 1, Tabl
 
 The tables-only option needs the original analysis exports, since the aggregate CSV files in the Overleaf project omit individual windows.
 
-If you have an earlier checkout, use the file named `Music2.m`. The copy named `Music_EEG_Main_Analysis.m` declares the same function name but predates the musician-level observed-minus-surrogate test in Table S1. Renaming that copy would still leave the test out.
+The [main launcher](./Music_EEG_Main_Analysis.m) preserves the earlier command name. With no arguments, `[M,Z] = Music_EEG_Main_Analysis;` runs the full ninth-revision analysis, including the observed-minus-surrogate test in Table S1. It forwards all options to the adjacent `Music2.m`. Use either command once.
 
 ## Requirements and data access
 
