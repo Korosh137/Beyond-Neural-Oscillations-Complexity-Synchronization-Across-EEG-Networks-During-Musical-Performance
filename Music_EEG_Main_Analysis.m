@@ -1,404 +1,969 @@
-%% Music EEG: main manuscript analysis
-% Run this script with the required EEG files and MATLAB dependencies available.
-% Dependencies: MDEAcorrected.m, read_set_file.m,
-% CS_reliability_test_scaling_series_Strength.m, Signal Processing Toolbox.
-% Primary settings: stripe width 0.18; 6.4 s windows; 50% overlap.
-% Results are written to a timestamped folder under Downloads.
+function [M,archivePath] = Music2(varargin)
+% MUSIC2  Beyond Neural Oscillations: Complexity Synchronization Across EEG
+% Networks During Musical Performance. Eighth revision, single-file analysis.
+% Run this file to compare six musical conditions with Rest within musicians.
+% All study functions are local to this file. No external study code is needed.
+%
+%   [M,Z] = Music2;              Full analysis. M is the run folder and Z its ZIP.
+%   Music2('main')               Main figures, inference and sensitivity analyses
+%   Music2('supplement')         Supplement, including all primary window checks
+%   [M,Z] = Music2('tables',R);  Rebuild Tables 1 and S1-S3 from an extracted
+%                                complete Music2 run R without loading EEG
+%   Music2('selftest')           Optional synthetic checks without study data
+%   [M,Z] = Music2('zip',M);     Archive a completed run again without reading EEG
+%
+% MATLAB R2022b or newer with the JVM, Signal Processing Toolbox and Statistics
+% and Machine Learning Toolbox. Parallel Computing Toolbox is optional.
+% Supply the preprocessed D*_B*_T*_ICApruned.set recordings with any companion
+% .fdt files in the same folder. Set cfg.EEGFolder below or use the picker.
+% Dyad 9 is excluded. The unit of inference is the musician.
+%
+% Each analysis creates a dated Music2 folder under Downloads by default.
+% Set cfg.ResumeFolder only for a run made with this revision and the same data.
+% A full run puts all 15 figure PDFs, four CSV and LaTeX tables, and the
+% manuscript's aggregate analysis CSVs in UNIFIED_PUBLICATION/REVISION_8.
+% The .tex fragments replace only the tabular* blocks in the table floats.
+% Results.csv and Revision8_checks.csv distinguish computed results from
+% rounded manuscript values. The checks never set estimates or select data.
+% The 'tables' option reads the original CSVs from a completed run with
+% eight IAAFT replicates. It writes a new sibling folder and ZIP. It cannot
+% use the aggregate Overleaf tables alone or replace the full figure run.
+% The full run uses an overall timebar and per-recording checkpoints. Set
+% ResumeFolder to this release's interrupted run directory to reuse them.
+% The program archives the entire run beside its folder and verifies the ZIP.
+% Keep space available for both copies. Earlier ZIPs are never overwritten.
+% Keep the run private. Logs, checkpoints and tables can include participant
+% codes, file paths and derived EEG data. Only the source is intended for GitHub.
 
-M = unifiedMusicMain("main");
-final_statistical_validation(M);
-fprintf('Main analysis complete: %s\n', M);
+archivePath='';
+mode='all';
+if nargin>0
+    mode=validatestring(varargin{1},{'all','main','supplement','selftest','reliability','zip','tables'});
+end
+if strcmp(mode,'tables')
+    assert(nargin==2,'Use Music2(''tables'',runFolder) with an extracted complete run.');
+    [M,archivePath]=music2_tables_only(varargin{2});
+    return
+end
+if strcmp(mode,'reliability')
+    M=CS_reliability_test_scaling_series_Strength(varargin{2:end});
+    return
+end
+if strcmp(mode,'zip')
+    assert(nargin==2 && (ischar(varargin{2}) || ...
+        (isstring(varargin{2}) && isscalar(varargin{2}))), ...
+        'Use Music2(''zip'',runFolder) with a completed Music2 folder.');
+    M=char(varargin{2});
+    assert(isrow(M) && ~contains(M,{'*','?'}) && isfolder(M) && ...
+        isfile(fullfile(M,'RUN_MANIFEST.mat')) && ...
+        any(cellfun(@(f)isfile(fullfile(M,f)), ...
+        {'RUN_COMPLETE_ALL.txt','RUN_COMPLETE_MAIN.txt','RUN_COMPLETE_SUPPLEMENT.txt'})), ...
+        'Choose a completed Music2 run folder.');
+    bar=music2_progress(3);
+    cleanup=onCleanup(bar.dispose); %#ok<NASGU>
+    bar.beginStage('Compressing and verifying results',3,3);
+    archivePath=music2_zip_results(M,bar);
+    bar.finish();
+    fprintf('Verified results ZIP   %s\n',archivePath);
+    return
+end
+assert(nargin<=1,'Expected a single analysis mode.');
+assert(usejava('jvm'),'Start MATLAB with its bundled Java runtime to verify ZIP files.');
+if strcmp(mode,'selftest')
+    Music2_selftest();
+    if nargout>0,M=[];end
+    return
+end
+sourceFile=[mfilename('fullpath') '.m'];
+[M,archivePath]=music2_run(mode,Music2_settings(),sourceFile);
+end
 
-%% Local functions
-
-function unifiedAssemble(M,S)
-D=fullfile(M,'UNIFIED_PUBLICATION');if ~isfolder(D),mkdir(D);end
-F=fullfile(D,'SUPPLEMENTARY');if ~isfolder(F),mkdir(F);end
-orig=fullfile(S,'FINAL_SUPPLEMENTARY_FIGURES');
-labels={'S01_MDEA_SCALING','S02_STRIPE_VALIDATION','S03_SURVIVAL_FITS', ...
- 'S04_MATCHED_STRIPE_CS','S05_RENEWAL_DEPENDENCE_AGING','S06_RENEWAL_CONTROLS'};
-for k=1:6
- if k==4,src=fullfile(M,'UNIFIED_VALIDATION','S04_MATCHED_STRIPE_CS');
- else,src=fullfile(orig,labels{k});end
- for ext={'.pdf','.jpg','.fig'}
-  file=[src ext{1}];
-  assert(isfile(file),'Missing required figure: %s',file);
-  copyfile(file,fullfile(F,[labels{k} ext{1}]));
- end
-end
-pdf=fullfile(F,'ALL_SUPPLEMENTARY_FIGURES.pdf');if isfile(pdf),delete(pdf);end
-for k=1:6
- f=figure('Visible','off','Color','w','Units','pixels','Position',[100 100 1800 1100]);
- im=imread(fullfile(F,[labels{k} '.jpg']));ax=axes(f,'Position',[.015 .015 .97 .97]);
- image(ax,im);axis(ax,'image');axis(ax,'off');
- exportgraphics(f,pdf,'ContentType','image','Resolution',600,'Append',k>1);close(f);
-end
-fid=fopen(fullfile(D,'RUN_LOCATIONS_AND_METHODS.txt'),'w');
-fprintf(fid,'Primary and matched stripe sweep: %s\nV15 estimator/renewal: %s\n',M,S);
-fprintf(fid,'Main: 6.4 seconds / 50%% overlap, local per-window normalization, stripe 0.18.\n');
-fprintf(fid,'All nine geometries remain secondary sensitivity; matched stripes 0.15, 0.18, 0.20.\n');
-fprintf(fid,'S04 uses identical primary CS analysis and all nine geometries.\n');
-fprintf(fid,'Supplement S01-S03 and S05-S06 use V15 estimator/renewal diagnostics.\n');
-fprintf(fid,'The two figure families share an export format, not identical estimands.\n');
-fprintf(fid,'Main figures remain in primary FIGURES/MAIN.\n');fclose(fid);
+% Optional settings for the full run. Defaults reproduce the revised package.
+function cfg = Music2_settings()
+% Leave EEGFolder blank for automatic discovery or the folder picker.
+% BEGIN MUSIC2 SETTINGS
+cfg.EEGFolder = '';
+cfg.OutputRoot = '';         % Default: Downloads, otherwise current folder
+cfg.ResumeFolder = '';       % An existing Music2_... run folder from THIS release
+cfg.UseParallel = true;      % Falls back to serial without a local pool
+cfg.MaxWorkers = 0;          % 0 uses the default pool size
+cfg.IAAFTReplicates = 8;     % Per valid primary channel-window. 0 = event audit only
+cfg.IAAFTMaxIterations = 20; % Iteration cap per replicate
+cfg.ExampleSeed = 20261220;
+cfg.InteractivePreviews = false; % true to inspect and accept the example fits
+% END MUSIC2 SETTINGS
 end
 
-function OUT = unifiedMusicMain(purpose)
-if nargin<1, purpose="main"; end
-%% MUSIC2 CORRECTED MAHMOODI MDEA: EEG .SET -> delta(t) -> CS + PLV + SPECTRAL CONTROLS + FULL ROBUSTNESS
-% Requires MDEAcorrected.m (Korosh Mahmoodi's corrected six-input function),
-% read_set_file.m and CS_reliability_test_scaling_series_Strength.m.
-% Primary scaling estimates use MDEAcorrected(EEGwindow,0.18,1,0.2,0.8,0).
-% CENTRAL/PRIMARY SZ=0.18 is used for the main CS results.
-% Stripe-size selection and renewal validation are handled by the separate supplementary pipeline.
-% SZ=0.18 is justified from estimator diagnostics, not from task significance counts;
-% report the full sensitivity range and do not describe 0.18 as a unique mathematical optimum.
-% Only illustrative pilot MDEA figures use PLOT=1.
-% MDEAcorrected internally min-max normalizes EACH input window to [0,1].
-% No MDEAGPT, musicMDEAwindow reconstruction, demeaning, or custom entropy.
-% PRIMARY: 6.4 s / 50% overlap. Nine geometries remain for sensitivity only.
-% PAPER TASK EFFECT = signed DeltaCS = CS(task)-CS(rest); no Delta|CS| task analysis.
-% PAPER LABELS/ROBUSTNESS TABLES use DeltaCS nomenclature consistently; excluded controls are not indexed.
-% Listening-reference and temporal-HF/EMG-proxy analyses are intentionally excluded.
-% NOTE: the corrected MDEA recommends ~30,000 samples; these 512-Hz
-% windows contain ~1,638 / 3,277 / 4,915 samples. Interpret with caution.
+%% Run the study
 
-%% MUSIC2: RECOMPUTE MDEA SCALING TRAJECTORIES FROM ICA-PRUNED .SET EEG
-% Standalone read_set_file.m (NO EEGLAB). Pilot -> approve -> PARFOR.
-% Corrected MDEAcorrected.m must be available as an independent file on MATLAB path.
-% Corrected MDEA's normalization, one-event-per-stripe-change rule,
-% event-started diffusion sampling, base-10 entropy, and ST/EN indexing
-% are preserved by calling MDEAcorrected directly.
-close all; clc;
-assert(exist('read_set_file','file')==2, 'Put read_set_file.m on the MATLAB path.');
-assert(exist('MDEAcorrected','file')==2, 'Put MDEAcorrected.m on the MATLAB path (first line must declare function [delta, Info] = MDEAcorrected(...)).');
-fprintf('CORRECTED MDEA FUNCTION: %s\n',which('MDEAcorrected'));
-assert(nargout('MDEAcorrected')>=2, 'MDEAcorrected must return [delta, Info].');
-assert(exist('CS_reliability_test_scaling_series_Strength','file')==2, ...
-    'Put CS_reliability_test_scaling_series_Strength.m on MATLAB path.');
-assert(exist('butter','file')==2 && exist('filtfilt','file')==2 && exist('hilbert','file')==2, ...
-    'PLV comparison requires butter, filtfilt, and hilbert (Signal Processing Toolbox).');
-home=getenv('USERPROFILE'); if isempty(home),home=getenv('HOME');end
-root=fullfile(home,'Downloads');
-if ~isfolder(root)
-    root=fullfile(home,'OneDrive','Downloads');
+function [OUT,archivePath]=music2_run(mode,cfg,sourceFile)
+mode=validatestring(mode,{'main','supplement','all'});
+main=~strcmp(mode,'supplement'); supp=~strcmp(mode,'main');
+validateattributes(cfg.IAAFTReplicates,{'numeric'},{'integer','nonnegative','scalar','finite'});
+assert(cfg.IAAFTReplicates~=1,'Use 0 or at least two IAAFT replicates.');
+validateattributes(cfg.IAAFTMaxIterations,{'numeric'},{'positive','integer','scalar','finite'});
+validateattributes(cfg.MaxWorkers,{'numeric'},{'integer','nonnegative','scalar','finite'});
+prior=rng; restore=onCleanup(@()rng(prior)); %#ok<NASGU>
+noiseWeight=max(1,8*cfg.IAAFTReplicates);
+% Weights approximate relative work. Completion counts refer to files or stages.
+bar=music2_progress(1+30+3+1+(2+noiseWeight+7)+supp*(66+1+8+14+6+2+2+1)+1+3);
+cleanup=onCleanup(bar.dispose); %#ok<NASGU>
+bar.beginStage('Checking files and settings',1,3);
+for tool={'butter','filtfilt','hilbert','tiedrank','signrank','corr','prctile','exportgraphics'}
+    assert(~isempty(which(tool{1})),'Required MATLAB function unavailable: %s',tool{1});
 end
-if ~isfolder(root)
-    error('Downloads folder not found. Edit root on line 29 to your real Downloads path.');
-end
-% Do NOT assume an old DOD SAFE folder still exists or was extracted twice.
-% Search likely locations for the actual .set files; ask ONCE only if absent.
-searchRoots={root,fullfile(home,'Desktop'),fullfile(home,'Documents'), ...
-    fullfile(home,'OneDrive','Desktop'),fullfile(home,'OneDrive','Documents')};
-eegFolder='';
-for ri=1:numel(searchRoots)
-    if ~isfolder(searchRoots{ri}),continue;end
-    candidates=dir(fullfile(searchRoots{ri},'**','D*_B*_T*_ICApruned.set'));
-    if ~isempty(candidates)
-        folders=unique(string({candidates.folder}));
-        counts=zeros(numel(folders),1);
-        for ci=1:numel(folders)
-            counts(ci)=sum(strcmp(string({candidates.folder}),folders(ci)));
+[files,OUT]=music2_inputs(cfg,sourceFile);
+fprintf('Music2 output folder   %s\n',OUT);
+diary(fullfile(OUT,'RUN_LOG.txt'));diary on
+stopLog=onCleanup(@()diary('off')); %#ok<NASGU>
+bar.update(1);
+P=music2_parameters(cfg,main);
+eegFolder=files(1).folder;
+if cfg.UseParallel && license('test','Distrib_Computing_Toolbox')
+    try
+        pool=gcp('nocreate');
+        if isempty(pool)
+            if cfg.MaxWorkers>0,pool=parpool('local',cfg.MaxWorkers);else,pool=parpool('local');end
         end
-        [bestCount,best]=max(counts);
-        if bestCount>=10
-            eegFolder=char(folders(best));
-            break;
-        end
+        P.UseParallel=~isempty(pool);
+    catch err
+        warning('Music2:Serial','Using serial processing. %s',err.message);
     end
 end
-if isempty(eegFolder)
-    eegFolder=uigetdir(root,'Select folder containing the D*_B*_T*_ICApruned.set EEG files');
-    if isequal(eegFolder,0),error('EEG folder not selected.');end
+save(fullfile(OUT,'APPROVED_PARAMETERS.mat'),'P','cfg','mode','eegFolder');
+[montage,names,edges,I,J,minCh,letters]=music2_regions();
+regions=table(string(letters(:)),string(names(:)),cellfun(@numel,montage(:)),minCh(:), ...
+    string(cellfun(@(z)strjoin(z,', '),montage(:),'UniformOutput',false)), ...
+    'VariableNames',{'Code','Region','NominalChannels','RequiredChannels','Electrodes'});
+writetable(regions,fullfile(OUT,'ROI_DEFINITIONS.csv'));
+writetable(table(string(edges(:)),I(:),J(:),'VariableNames',{'Edge','Node1','Node2'}),fullfile(OUT,'EDGE_ORDER.csv'));
+bar.update(2);
+music2_pilot(files,P,OUT);
+bar.update(3);
+% The primary extraction always includes the same features, regardless of entry point.
+D=fullfile(OUT,'FULL_COHORT_ROBUSTNESS');
+[results,R,C,Craw,Cplv,Cspec]=music2_cohort(files,P,OUT,bar);
+bar.beginStage('Coverage and musician statistics',1,2);
+music2_audit(files,results,R,P,D);
+bar.update(1);
+music2_validation(OUT);
+bar.update(2);
+% Supplementary Tables S1-S3 also require primary trajectories and IAAFT.
+bar.beginStage('Window-matched comparisons and figures',2,2);
+if main,music2_figures(files,results,C,Craw,Cplv,Cspec,P,OUT);end
+bar.update(1);
+music2_slow_report(results,P,D,fullfile(OUT,'FIGURES','MAIN'));
+bar.update(2);
+bar.beginStage('Primary window and IAAFT diagnostics',noiseWeight,numel(files));
+cache=fullfile(D,'CHECKPOINTS');
+noiseFolder=fullfile(D,sprintf('IAAFT_R%d_I%d',P.IAAFTReplicates,P.IAAFTMaxIterations));
+noise=music2_map(files,@(file,k)noiseJob(file,k,cache,P),noiseFolder,P.UseParallel,bar);
+music2_write_window_diagnostics(noise,P,D);
+clear noise
+V=fullfile(OUT,'UNIFIED_PUBLICATION','STATISTICAL_VALIDATION');
+Q=fullfile(OUT,'UNIFIED_PUBLICATION','REVISION_8');
+bar.beginStage('Matched networks, crossing rates and paper tables',7,7);
+music2_extra_checks(OUT,P,bar,V,Q);
+clear results R C Craw Cplv Cspec
+if supp
+    music2_stripes(files,P,OUT,bar);
+    S=fullfile(OUT,'V15_ESTIMATOR_RENEWAL_DIAGNOSTICS');
+    if ~isfolder(S),mkdir(S);end
+    music2_supplement(S,files,P,bar);
+    bar.beginStage('Assembling supplementary figures',1,1);
+    music2_assemble(OUT,S);
+    bar.update(1);
 end
-files=dir(fullfile(eegFolder,'D*_B*_T*_ICApruned.set'));
-assert(~isempty(files),'No matching .set files in selected folder: %s',eegFolder);
-% COHORT RULE: exclude ALL recordings from Dyad 9 BEFORE pilot, sweeps,
-% full-cohort robustness, PLV, spectral comparisons, and paper figures.
-allInputFiles=files;
-fileDyads=nan(numel(files),1);
-for fi=1:numel(files)
-    tk=regexp(files(fi).name,'^D(\d+)_B\d+_T\d+_ICApruned\.set$','tokens','once','ignorecase');
-    assert(~isempty(tk),'Unrecognized EEG filename: %s',files(fi).name);
-    fileDyads(fi)=str2double(tk{1});
-end
-files=files(fileDyads~=9);
-assert(~isempty(files),'No EEG files remain after excluding Dyad 9.');
-assert(~any(fileDyads(fileDyads~=9)==9),'Dyad 9 exclusion failed.');
-fprintf('COHORT: excluded Dyad 9 (%d recordings); retained %d recordings from %d dyads.\n', ...
-    sum(fileDyads==9),numel(files),numel(unique(fileDyads(fileDyads~=9))));
-assert(any(fileDyads==9),'Expected Dyad 9 files were not found; verify input cohort.');
-assert(numel(unique(fileDyads(fileDyads~=9)))==8, ...
-    'Expected 8 retained dyads after excluding Dyad 9.');
-[~,ord]=sort({files.name}); files=files(ord);
-RawEEGFiles=files; % IMMUTABLE source list: downstream Frontal14 reuses variable 'files' for XLSX
-fprintf('FOUND EEG FOLDER: %s\nRECORDINGS: %d\n',eegFolder,numel(files));
-
-
-% FIXED CORRECTED-MDEA PARAMETERS (not the reconstructed MDEAGPT method).
-P=struct();
-% Randomize illustrative examples on every run; numerical analyses remain deterministic
-% because their inferential routines use the fixed Robust/Omnibus/Sweep seeds below.
-rng('shuffle');
-P.WindowSeconds=6.4; P.Overlap=.50; % PRIMARY geometry and pilot
-P.StripeWidth=.18; % CENTRAL/PRIMARY stripe; fraction of min-max normalized [0,1] window
-P.Rule=1; P.ST=.20; P.EN=.80; P.BatchPlot=0; P.PilotPlot=1;
-P.MinimumPilotFiniteFraction=0.80;
-P.PilotFiles=1; P.PilotChannels={'F3','Cz','O1'};
-P.PlotDPI=600; P.PaperDPI=600; P.MaxWorkers=[]; P.SaveXLSX=true;
-P.Provenance='USER-SUPPLIED MDEAcorrected.m; input EEG window; CENTRAL/PRIMARY stripesize=0.18; rule=1; ST=0.2; EN=0.8; batch PLOT=0; pilot PLOT=1';
-P.SweepWindowSeconds=[3.2 6.4 9.6]; % all three durations treated symmetrically
-P.SweepOverlaps=[0 .50 .75];
-P.SweepMaxFiles=4; P.SweepMaxWindowsPerFile=24; % contiguous, centered pilot segment
-P.SweepChannels={'FT7','F3','C3','O1'};
-P.SweepNSurrogates=100; P.SweepSeed=240924;
-P.RunSensitivitySweep=true;
-P.RunFullCohortRobustness=true; % all recordings, five-group networks, all nine geometries
-P.RobustNSurrogates=2000; % final paper analysis; finite-shift exact null below
-P.RobustSeed=240924; P.RobustMinShiftSeconds=30;
-P.RobustMinSamples=8; P.RobustAlpha=.05; % short nonoverlap windows retained; surrogate p may be unresolved
-P.RunListeningReference=false;      % intentionally excluded from paper analysis
-P.RunSignedCSControl=false;         % signed CS is now the PRIMARY analysis below, not a sensitivity control
-P.RunTemporalHFProxy=false;         % intentionally excluded from paper analysis
-P.TemporalHFHz=[30 45];             % retained only for backward-compatible unused helper code
-P.OmnibusPermutations=2000; P.OmnibusSeed=260925; % musician-level paired network test
-% DISABLED: supplementary stripe sensitivity is handled by the separate pipeline.
-% Central/primary stripe 0.18 is REUSED from the nine-geometry main run, not recomputed.
-P.RunStripeSensitivity=strcmpi(string(purpose),"supplement"); % S04 only in supplementary run
-P.StripeSweep=[.15 .18 .20]; % predeclared matched robustness, not tuned by significance
-P.StripeSweepWindowSeconds=6.4; P.StripeSweepOverlap=.50;
-% Stripe choice is diagnosed numerically, NOT by task p-values: fit R2,
-% finite-delta fraction, event density/count, and delta-trajectory variability.
-P.GeneratePaperFigures=strcmpi(string(purpose),"main");
-P.EssentialFiguresOnly=true;
-% Random observed-example selection for paper Figures 2 and 3.
-% A fresh seed is generated on every run, so the displayed MDEA example and
-% scaling-trajectory/CS example are randomly selected from eligible observed data.
-% The examples are illustrative only and are not used for inferential statistics.
-P.RandomizeObservedExamples=true;
-P.RandomExampleSeed=mod(floor(posixtime(datetime('now'))*1e6),2^32-1);
-rng(P.RandomExampleSeed,'twister'); % publication pack only: no exhaustive per-geometry/per-task figure pages
-
-% Conventional EEG benchmark: frequency-specific Phase-Locking Value (PLV).
-% PLV is computed from the same five A/F/M/P/O regional EEG signals and the
-% same physical windows used by each CS geometry. It is NOT computed from
-% delta(t). Standard bands are pre-specified rather than selected by results.
-P.RunPLVComparison=true;
-P.PLVBands=[4 8; 8 13; 13 30];
-P.PLVBandNames={'Theta','Alpha','Beta'};
-P.PLVFilterOrder=2; % butter(...,'bandpass'); forward-backward filtfilt
-
-% Additional conventional EEG connectivity controls from the earlier benchmark.
-% Numerical spectral controls retained (no supplementary figures): magnitude-squared coherence,
-% absolute imaginary coherence, and debiased wPLI (dwPLI), all in 8-30 Hz.
-% PRIMARY 6.4-s / 50%%-overlap geometry, 2-s Hann-tapered segments, 50%%
-% segment overlap, and require at least five segments. dwPLI is NOT clamped;
-% finite-sample debiased estimates may be negative.
-P.RunSpectralComparators=true;
-P.SpectralBandHz=[8 30];
-P.SpectralWindowSeconds=P.WindowSeconds;
-P.SpectralWindowOverlap=P.Overlap;
-P.SpectralSegmentSec=2;
-P.SpectralSegmentOverlap=.50;
-P.MinSpectralSegments=5;
-assert(P.SpectralWindowSeconds==P.WindowSeconds && P.SpectralWindowOverlap==P.Overlap, ...
-    'Spectral and primary CS window geometries must match.');
-
-
-stamp=datestr(now,'yyyymmdd_HHMMSS'); OUT=fullfile(root,['Music2_CORRECTED_MDEA_' stamp]);
-mkdir(OUT); pilotDir=fullfile(OUT,'PILOT'); mkdir(pilotDir);
-figDir=fullfile(OUT,'FIGURES'); mkdir(figDir);
-mkdir(fullfile(figDir,'MAIN'));
-mkdir(fullfile(figDir,'MAIN','JPG_600DPI'));
-mkdir(fullfile(figDir,'MAIN','VECTOR_PDF'));
-matDir=fullfile(OUT,'MAT_TRAJECTORIES'); mkdir(matDir);
-xlsDir=fullfile(OUT,'DELTA_XLSX_FOR_CS'); mkdir(xlsDir);
-diary(fullfile(OUT,'RUN_LOG.txt'));diary on;
-fprintf('EEG: %s\nOUT: %s\nFiles: %d\nCOHORT: Dyad 9 excluded; 8 dyads / 16 independent musicians expected.\n',eegFolder,OUT,numel(files));
-fidC=fopen(fullfile(OUT,'COHORT_EXCLUSION_AUDIT.txt'),'w');
-fprintf(fidC,'Dyad 9 excluded BEFORE all main-pipeline analyses.\nInput files: %d\nExcluded Dyad 9 files: %d\nRetained files: %d\nRetained dyads: %s\n',numel(allInputFiles),sum(fileDyads==9),numel(files),mat2str(unique(fileDyads(fileDyads~=9))'));
-fclose(fidC);
-fid=fopen(fullfile(OUT,'WHERE_OUTPUT_IS_SAVED.txt'),'w');
-fprintf(fid,'EEG source: %s\nOutput folder: %s\n',eegFolder,OUT);fclose(fid);
-fprintf('Corrected MDEAcorrected.m is the ONLY scaling estimator; window min-max normalization is inside MDEA.\n');
-fprintf('IMPORTANT: 4-file window sweep is exploratory numerical QC, not full-cohort physiological validation.\n');
-music2_mdea_selftest(P,OUT); % numerical smoke tests before expensive batch
-if P.RunSensitivitySweep
-    music2_window_overlap_sweep(files,P,OUT);
-end
-
-%% PILOT: corrected MDEA plots (PLOT=1); all other MDEA calls use PLOT=0
-approved=false; iteration=0;
-while ~approved
-    iteration=iteration+1;
-    fprintf('\nPILOT %d: CORRECTED MDEA, stripe=%.3g of [0,1], Rule=%d, ST=%.2f, EN=%.2f\n', ...
-        iteration,P.StripeWidth,P.Rule,P.ST,P.EN);
-    pilotIter=fullfile(pilotDir,sprintf('ITER_%02d',iteration)); mkdir(pilotIter);
-    nPilot=min(P.PilotFiles,numel(files));
-    pilotOrder=randperm(numel(files),nPilot);
-    for pf=1:nPilot
-        f=pilotOrder(pf);
-        fn=fullfile(files(f).folder,files(f).name);
-        [data,fs,~,loc,~]=read_set_file(fn);
-        assert(size(data,3)==1,'Expected continuous EEG: %s',files(f).name);
-        labels=string({loc.labels}); labels=labels(:);
-        nwin=round(P.WindowSeconds*fs);
-        assert(size(data,2)>=nwin,'Short EEG file: %s',files(f).name);
-        availablePilot=[];
-        for pc=1:numel(P.PilotChannels)
-            hit=find(strcmpi(labels,P.PilotChannels{pc}),1);
-            if ~isempty(hit),availablePilot(end+1)=hit;end %#ok<AGROW>
-        end
-        availablePilot=unique(availablePilot,'stable');
-        if isempty(availablePilot),continue;end
-        availablePilot=availablePilot(randperm(numel(availablePilot)));
-        for c=1:numel(availablePilot)
-            ch=availablePilot(c);
-            maxStart=size(data,2)-nwin+1;
-            startSample=randi(maxStart);
-            w=double(data(ch,startSample:startSample+nwin-1,1));
-            % THIS is the actual user's MDEA plotting its own signal/entropy.
-            figBefore=findall(groot,'Type','figure');
-            [delta,~]=musicCorrectedMDEAwindow(w,P,1);
-            figAfter=findall(groot,'Type','figure');
-            newFigs=figAfter(~ismember(figAfter,figBefore));
-            if isempty(newFigs)
-                warning('No corrected-MDEA pilot figure for %s %s (delta=%g).',files(f).name,labels(ch),delta);
-                continue;
-            end
-            base=fullfile(pilotIter,sprintf('%s_%s',erase(files(f).name,'.set'),labels(ch)));
-            for kk=1:numel(newFigs)
-                fig=newFigs(kk);
-                sgtitle(fig,sprintf('CORRECTED MDEA | %s | %s | fs=%g Hz | delta=%.4g', ...
-                    files(f).name,labels(ch),fs,delta),'Interpreter','none');
-                % Match pilot/MDEA figure typography to the publication figures.
-                music2_apply_paper_typography(fig);
-                exportgraphics(fig,[base '.png'],'Resolution',P.PlotDPI);
-                exportgraphics(fig,[base '.pdf'],'ContentType','vector');
-            end
-            save([base '.mat'],'w','fs','delta','P');
-        end
+bar.beginStage('Collecting and verifying paper outputs',1,1);
+music2_collect_paper(OUT,Q,main,supp,P);
+assert(isfile(fullfile(V,'PRIMARY_6p4s_50pct_COMPLETE_PRIMARY_RESULTS.csv')),'Primary summary missing.');
+if main
+    assert(isfile(fullfile(D,'MDEA_WINDOW_DIAGNOSTICS','WINDOW_SUMMARY.csv')) && ...
+        isfile(fullfile(D,'SLOW_COMPARATORS','SLOW_EFFECT_PATTERN.csv')) && ...
+        isfile(fullfile(V,'PRIMARY_6p4s_50pct_NETWORK_SIX_TASK_HOLM.csv')),'Missing analysis outputs.');
+    assert(isfile(fullfile(V,'Exploratory_exact_tests.csv')) && ...
+        isfile(fullfile(V,'EXPLORATORY_METHODS.txt')),'Missing sensitivity tests.');
+    if P.IAAFTReplicates>0
+        assert(isfile(fullfile(V,'Exploratory_IAAFT_networks.csv')) && ...
+            isfile(fullfile(V,'IAAFT_NETWORK_COVERAGE.csv')),'Missing surrogate network outputs.');
     end
-    save(fullfile(pilotIter,'PILOT_SETTINGS.mat'),'P');
-    fprintf('\nPILOT FIGURES: %s\n',pilotIter);
-    [pilotResult,~]=processEEGfile(fullfile(files(1).folder,files(1).name),P);
-    pilotFlags=isfinite(pilotResult.Trajectories{:,2:end});
-    pilotValid=mean(pilotFlags(:));
-    fprintf('Pilot finite delta fraction (all channels/windows): %.3f\n',pilotValid);
-    if pilotValid<P.MinimumPilotFiniteFraction
-        warning('Only %.1f%% pilot delta values finite. Corrected MDEA recommends ~30,000 samples; current window is %d samples.', ...
-            100*pilotValid,nwin);
-    end
-    choice=questdlg('Accept CORRECTED MDEA and these window settings for ALL EEG files?', ...
-        'Corrected MDEA pilot approval','Approve','Change minimum finite fraction','Cancel','Approve');
-    if isempty(choice)||strcmp(choice,'Cancel')
-        error('MDEA batch cancelled. Pilot figures remain saved.');
-    elseif strcmp(choice,'Approve')
-        approved=true;
-    else
-        P.MinimumPilotFiniteFraction=askNumber('Minimum finite fraction (0-1)',P.MinimumPilotFiniteFraction,0,1);
+    for k=1:8
+        assert(isfile(fullfile(OUT,'FIGURES','MAIN','VECTOR_PDF',sprintf('Fig%02d.pdf',k))) && ...
+            isfile(fullfile(OUT,'FIGURES','MAIN','JPG_600DPI',sprintf('Fig%02d.jpg',k))), ...
+            'Missing figure %d',k);
     end
 end
-assert(P.StripeWidth==.18 && P.Rule==1 && P.ST==.2 && P.EN==.8 && P.BatchPlot==0 && P.PilotPlot==1, ...
-    'Required corrected MDEA settings were modified.');
-assert(all(P.SweepWindowSeconds>=3.2 & P.SweepWindowSeconds<=9.6), ...
-    'Window sweep must stay within 3.2-9.6 seconds.');
-assert(ismember(P.WindowSeconds,P.SweepWindowSeconds), ...
-    'Illustrative pilot window must belong to full nine-geometry grid.');
-save(fullfile(OUT,'APPROVED_PARAMETERS.mat'),'P','eegFolder');
-fid=fopen(fullfile(OUT,'PARAMETER_PROVENANCE.txt'),'w');
-fprintf(fid,'%s\n',P.Provenance);
-fprintf(fid,'MDEA file resolved: %s\n',which('MDEAcorrected'));
-fprintf(fid,'Pilot window %.6g sec; overlap %.6g; min-max normalization INSIDE corrected MDEA\n', ...
-    P.WindowSeconds,P.Overlap);
-fprintf(fid,'All PRIMARY batch calls: MDEAcorrected(EEGwindow,%.2f,1,0.2,0.8,0). Pilot sample plots: PLOT=1.\n',P.StripeWidth);
-fprintf(fid,'Corrected MDEA recommends ~30000 samples; geometry windows may be shorter.\n');
+if supp
+    assert(isfile(fullfile(OUT,'UNIFIED_PUBLICATION','SUPPLEMENTARY','ALL_SUPPLEMENTARY_FIGURES.pdf')),'Supplement missing.');
+end
+fid=fopen(fullfile(OUT,['RUN_COMPLETE_' upper(mode) '.txt']),'w');
+assert(fid>=0,'Could not write the run completion record.');
+fprintf(fid,'Music2 %s run completed %s\nRetained recordings %d\n',mode,datestr(now),numel(files));
 fclose(fid);
+bar.update(1);
+fprintf('Music2 %s analysis complete. Results saved in %s\n',mode,OUT);
+% Close the diary before making the inventory. No result file changes during compression.
+clear stopLog
+bar.beginStage('Compressing and verifying results',3,3);
+try
+    archivePath=music2_zip_results(OUT,bar);
+catch err
+    fprintf(2,'Run files are intact in %s. Retry with Music2(''zip'',runFolder).\n',OUT);
+    rethrow(err);
+end
+bar.finish();
+fprintf('Verified results ZIP   %s\n',archivePath);
+end
 
-%% MAIN PAPER ANALYSIS: PRIMARY GEOMETRY PLUS NINE-GEOMETRY ROBUSTNESS
-% Primary paper figures/inference use 6.4 s / 50%; nine geometries retained as sensitivity.
-mainPDF=fullfile(figDir,'MAIN','MAIN_FIGURES.pdf');
-if P.RunFullCohortRobustness
-    % Figure M1: observed MDEA method example (raw signal/event/entropy-fit panels generated by MDEAcorrected).
-    if P.GeneratePaperFigures
-        music2_export_mdea_method_figure(RawEEGFiles,P,mainPDF);
+function groups=noiseJob(file,k,cache,P)
+% Reload only the primary inputs. No repetition of observed MDEA fits.
+cached=load(fullfile(cache,sprintf('record_%04d.mat',k)),'result','recordName');
+assert(strcmp(cached.recordName,file.name),'Recording checkpoint mismatch.');
+rows=cached.result.rows; groups=cell(5,1);
+for gi=1:numel(rows)
+    a=rows{gi};
+    if isempty(a)||a.WindowSeconds~=P.WindowSeconds||a.Overlap~=P.Overlap,continue;end
+    [data,fs,~,loc]=read_set_file(fullfile(file.folder,file.name));
+    lab=string({loc.labels});lab=lab(:);nw=a.WindowSamples;
+    starts=1:a.StepSamples:(size(data,2)-nw+1);
+    assert(fs==a.Fs && numel(starts)==a.NWindows,'EEG geometry changed since extraction.');
+    for g=1:5
+        q=a.Inputs{g};if isempty(q),continue;end
+        idx=q.idx;
+        assert(isequal(lab(idx),q.labels),'EEG channels changed since extraction.');
+        groups{g}=music2_window_diagnostics(double(data(idx,:,1)),lab(idx),starts,nw,fs, ...
+            q.vals,q.fits,q.events,P,k,file.name,a.Task,g);
     end
-    music2_full_cohort_robustness(RawEEGFiles,P,OUT,'',mainPDF);
+    break
 end
-% Only the main entrypoint exports main-paper figures.
-if P.GeneratePaperFigures
-    assert(isfile(mainPDF),'Main-figure PDF was not created.');
-    music2_write_figure_index(figDir,mainPDF);
 end
-if P.RunStripeSensitivity
-    music2_stripe_sensitivity(RawEEGFiles,P,OUT,'');
-    unified_matched_stripe_figures(OUT,P);
+
+function [files,OUT]=music2_inputs(cfg,sourceFile)
+% Verify identities and input versions before reusing completed work.
+home=getenv('USERPROFILE');if isempty(home),home=getenv('HOME');end
+root=char(cfg.OutputRoot);
+if isempty(root)
+    root=fullfile(home,'Downloads');if ~isfolder(root),root=pwd;end
 end
-if P.GeneratePaperFigures
-    fprintf('MAIN FIGURES: %s\n',mainPDF);
+if ~isfolder(root),mkdir(root);end
+folder=char(cfg.EEGFolder);
+resume=char(cfg.ResumeFolder);
+if ~isempty(resume)
+    mf=fullfile(resume,'RUN_MANIFEST.mat');
+    assert(isfile(mf),'ResumeFolder needs a RUN_MANIFEST.mat created by this revision.');
+    prev=load(mf,'manifest');
+    if isempty(folder),folder=prev.manifest.folder;end
+end
+pattern='D*_B*_T*_ICApruned.set';
+if isempty(folder)
+    roots=unique({root,fullfile(home,'Desktop'),fullfile(home,'Documents'),pwd},'stable');
+    for j=1:numel(roots)
+        if ~isfolder(roots{j}),continue;end
+        z=dir(fullfile(roots{j},'**',pattern)); if isempty(z),continue;end
+        [dirs,~,ii]=unique(string({z.folder}));
+        hits=find(accumarray(ii(:),1)>=108);
+        if numel(hits)==1,folder=char(dirs(hits));break;end
+        if numel(hits)>1,break;end
+    end
+    if isempty(folder)
+        folder=uigetdir(root,'Choose the folder containing the Music2 EEG .set files');
+        if isequal(folder,0),error('No EEG folder selected.');end
+    end
+end
+files=dir(fullfile(folder,pattern));
+assert(~isempty(files),'No matching .set recordings in %s',folder);
+[~,order]=sort({files.name});files=files(order);folder=files(1).folder;
+ids=zeros(numel(files),3);
+for k=1:numel(files)
+    tok=regexp(files(k).name,'^D(\d+)_B(\d+)_T(\d+)_ICApruned\.set$','tokens','once','ignorecase');
+    assert(~isempty(tok),'Unexpected filename %s',files(k).name);
+    ids(k,:)=str2double(tok);
+end
+nInput=numel(files);excluded=ids(:,1)==9;
+files=files(~excluded);ids=ids(~excluded,:);
+contexts=unique(ids(:,1:2),'rows');
+assert(isequal(unique(ids(:,1)),(1:8)') && size(contexts,1)==16 && ...
+    all(accumarray(contexts(:,1),1)==2),'Expected two distinct musicians per dyad in D1-D8.');
+assert(all(ismember(ids(:,3),0:6)) && size(unique(ids,'rows'),1)==size(ids,1), ...
+    'Expected unique musician/task codes T00 to T06. Check for duplicates.');
+assert(nnz(ids(:,3)==0)==16,'Each musician needs one T00 Rest file.');
+if numel(files)~=108
+    warning('Music2:Count','Found %d retained recordings. The manuscript reports 108.',numel(files));
+end
+manifest=struct;manifest.folder=folder;
+companions=dir(fullfile(folder,'*'));companions=companions(endsWith({companions.name},'.fdt','IgnoreCase',true));
+sources=[files(:);companions(:)];
+manifest.sources=table(string({sources.name})',[sources.bytes]',[sources.datenum]', ...
+    'VariableNames',{'Name','Bytes','Modified'});
+% Cache identity includes the exact analysis source, not editable path settings.
+% Compare only this file. An unrelated script in the same folder is irrelevant.
+% Path and worker settings may change on restart. Analysis settings are checked below.
+source=fileread(sourceFile);
+source=strrep(source,sprintf('\r\n'),sprintf('\n'));
+first=regexp(source,'(?m)^% BEGIN MUSIC2 SETTINGS$','start');
+last=regexp(source,'(?m)^% END MUSIC2 SETTINGS$','end');
+assert(isscalar(first) && isscalar(last) && first<last,'The settings markers in Music2 are missing or ambiguous.');
+manifest.format='Music2_revision8_v1';
+manifest.code=[source(1:first-1) source(last+1:end)];
+manifest.IAAFT=[cfg.IAAFTReplicates cfg.IAAFTMaxIterations];manifest.seed=cfg.ExampleSeed;
+if isempty(resume)
+    OUT=fullfile(root,['Music2_' datestr(now,'yyyymmdd_HHMMSS_FFF')]);
+    assert(~isfolder(OUT),'Output folder already exists. Please rerun.');
+    mkdir(OUT);
+    save(fullfile(OUT,'RUN_MANIFEST.mat'),'manifest');
 else
-    fprintf('SUPPLEMENT numerical source: %s\n',OUT);
+    assert(isequaln(prev.manifest,manifest), ...
+        'Resume settings, data or code differ. Clear cfg.ResumeFolder and use a fresh output folder.');
+    OUT=resume;
 end
-diary off;
+fid=fopen(fullfile(OUT,'COHORT_EXCLUSION_AUDIT.txt'),'w');
+fprintf(fid,'Source folder   %s\nFiles found   %d\nDyad 9 files excluded before analysis   %d\nRetained   %d\nMusicians   %d\n', ...
+    folder,nInput,nnz(excluded),numel(files),size(contexts,1));fclose(fid);
+end
 
-% Its helper functions remain below for provenance, but no privileged-window
-% statistics, paper figures or delta XLSX are generated by this script.
+function P=music2_parameters(cfg,main)
+% Primary settings and reproducible seeds shared by the scripts and tests.
+P=struct('WindowSeconds',6.4,'Overlap',.50,'StripeWidth',.18, ...
+    'Rule',1,'ST',.20,'EN',.80,'SweepWindowSeconds',[3.2 6.4 9.6], ...
+    'SweepOverlaps',[0 .5 .75],'SweepMaxFiles',4,'SweepNSurrogates',100, ...
+    'SweepSeed',240924,'RobustNSurrogates',2000,'RobustSeed',240924, ...
+    'RobustMinShiftSeconds',30,'RobustMinSamples',8,'RobustAlpha',.05, ...
+    'OmnibusPermutations',2000,'OmnibusSeed',260925,'StripeSweep',[.15 .18 .20], ...
+    'StripeSweepWindowSeconds',6.4,'StripeSweepOverlap',.50, ...
+    'RunPLVComparison',true,'PLVBands',[4 8;8 13;13 30],'PLVFilterOrder',2, ...
+    'RunSpectralComparators',true,'SpectralBandHz',[8 30], ...
+    'SpectralWindowSeconds',6.4,'SpectralWindowOverlap',.50, ...
+    'SpectralSegmentSec',2,'SpectralSegmentOverlap',.50,'MinSpectralSegments',5, ...
+    'IAAFTReplicates',cfg.IAAFTReplicates,'IAAFTMaxIterations',cfg.IAAFTMaxIterations, ...
+    'IAAFTSeed',915723,'ExampleSeed',cfg.ExampleSeed,'GeneratePaperFigures',main, ...
+    'InteractivePreviews',cfg.InteractivePreviews,'UseParallel',false);
+P.PaperDPI=600;
+P.SweepChannels={'FT7','F3','C3','O1'};
+P.PLVBandNames={'Theta','Alpha','Beta'};
+end
 
+function [montage,names,edges,I,J,minCh,letters] = music2_regions()
+% Music2 section 2.4. Preserve the original node order and the sign of CS.
+letters={'T','F','C','P','O'};
+names={'Temporal','Frontal','Central','Parietal','Occipital'};
+montage={{'FT7','FT8','T7','T8','TP7','TP8'}, ...
+ {'AF3','AF4','AF7','AF8','AFz','F1','F2','F3','F4','F5','F6','F7','F8','Fz'}, ...
+ {'FC1','FC2','FC3','FC4','C1','C2','C3','C4','C5','C6','Cz'}, ...
+ {'CP1','CP2','CP3','CP4','P1','P2','P3','P4','P5','P6','P7','P8','Pz'}, ...
+ {'PO3','PO4','PO7','PO8','O1','O2','Oz'}};
+pairs=nchoosek(1:5,2);
+I=pairs(:,1)'; J=pairs(:,2)';
+edges=strcat(letters(I),'-',letters(J));
+minCh=max(2,ceil(.30*cellfun(@numel,montage)));
+assert(numel(unique([montage{:}]))==51 && isequal(minCh,[2 5 4 4 3]),'Check ROI membership.');
+end
 
-end % unifiedMusicMain
+%% Progress, checkpoints and recording jobs
 
-function v=askNumber(label,old,lo,hi)
- s=strtrim(input(sprintf('%s [%.6g]: ',label,old),'s'));
- if isempty(s),v=old;return;end
- v=str2double(s);assert(isfinite(v)&&v>lo&&v<=hi,'Invalid value for %s',label);
+function api=music2_progress(total)
+% Nested functions share the client state without a separate class file.
+% Each worker sends completion to the client through the data queue.
+t0=tic;
+h=[];tick=[];base=0;weight=0;count=0;n=1;stage='Preparing analysis';
+lastLog=-1;shut=false;painting=false;
+api=struct('beginStage',@beginStage,'update',@update,'finish',@finish,'dispose',@dispose);
+if usejava('desktop')
+    try
+        h=waitbar(0,stage,'Name','Music2   |   Overall progress','CloseRequestFcn',@(~,~)[]);
+        set(h,'Units','pixels');
+        pos=get(h,'Position');
+        set(h,'Position',[pos(1:2) max(535,pos(3)) max(112,pos(4))]);
+        tick=timer('ExecutionMode','fixedSpacing','Period',2,'BusyMode','drop','TimerFcn',@paint);
+        start(tick);
+    catch err
+        warning('Music2:Progress','Timebar setup: %s',err.message);
+    end
 end
-function closeWaitbar(h)
- if isgraphics(h),close(h);end
+    function beginStage(name,newWeight,numSteps)
+        base=base+weight;
+        weight=newWeight;n=max(1,numSteps);count=0;
+        stage=name;lastLog=-1;
+        paint();
+    end
+    function update(k)
+        count=max(count,min(k,n));paint();
+    end
+    function finish()
+        base=total;weight=0;n=1;count=1;
+        stage='Complete';paint();
+    end
+    function paint(varargin)
+        if shut || painting,return;end
+        painting=true;
+        paintGuard=onCleanup(@releasePaint); %#ok<NASGU>
+        frac=min(1,(base+weight*count/n)/total);
+        elapsed=toc(t0);
+        if frac>0
+            eta=elapsed*(1-frac)/frac;
+            finishTime=datestr(now+eta/86400,'mmm dd HH:MM:SS');
+            remaining=music2_elapsed(eta);
+        else
+            remaining='estimating';finishTime='estimating';
+        end
+        lines={sprintf('%.1f%% overall    |    %s    %d/%d',frac*100,stage,count,n), ...
+            sprintf('Elapsed %s    |    Remaining %s    |    Finish %s', ...
+            music2_elapsed(elapsed),remaining,finishTime)};
+        if ~isempty(h) && isgraphics(h)
+            waitbar(frac,h,lines);
+            drawnow limitrate
+        elseif floor(100*frac)>lastLog
+            lastLog=floor(100*frac);
+            fprintf('%s    %s\n',lines{:});
+        end
+    end
+    function releasePaint()
+        painting=false;
+    end
+    function dispose()
+        shut=true;
+        if ~isempty(tick) && isvalid(tick)
+            stop(tick);delete(tick);
+        end
+        if ~isempty(h) && isgraphics(h),delete(h);end
+    end
 end
-function s=fmtTime(sec)
- sec=max(0,round(sec));s=sprintf('%02d:%02d:%02d',floor(sec/3600),mod(floor(sec/60),60),mod(sec,60));
+
+function s=music2_elapsed(t)
+t=max(0,round(t));
+s=sprintf('%02d:%02d:%02d',floor(t/3600),mod(floor(t/60),60),mod(t,60));
 end
-function [A,err]=processEEGfile(path,P)
- err='';[~,fname,~]=fileparts(path);
- tok=regexp(fname,'^D(\d+)_B(\d+)_T(\d+)_ICApruned$','tokens','once','ignorecase');
- assert(~isempty(tok),'Unexpected file name: %s',fname);
- d=str2double(tok{1});m=str2double(tok{2});task=str2double(tok{3});
- [data,fs,~,loc,~]=read_set_file(path);
- assert(size(data,3)==1,'Expected continuous single-trial EEG.');
- assert(isfinite(fs)&&fs>0,'Invalid fs.');
- assert(isstruct(loc)&&isfield(loc,'labels'),'Missing EEG channel labels.');
- labels=string({loc.labels});labels=labels(:);
- win=round(P.WindowSeconds*fs);step=max(1,round(win*(1-P.Overlap)));
- starts=1:step:(size(data,2)-win+1);assert(~isempty(starts),'EEG shorter than window.');
- t=(0:size(data,2)-1)/fs; %#ok<NASGU> % requested seconds convention
- timeSec=((starts-1)+(win-1)/2)/fs;
- delta=nan(numel(starts),size(data,1));r2=delta;nevents=delta;
- for ch=1:size(data,1)
-     x=double(data(ch,:,1));
-     for wi=1:numel(starts)
-         [delta(wi,ch),D]=musicCorrectedMDEAwindow(x(starts(wi):starts(wi)+win-1),P);
-         r2(wi,ch)=D.R2;nevents(wi,ch)=D.NumEvents;
-     end
- end
- T=table(timeSec(:),'VariableNames',{'t'});
- for ch=1:numel(labels)
-     label=matlab.lang.makeValidName(char(labels(ch)));
-     if ismember(label,T.Properties.VariableNames),label=sprintf('%s_%d',label,ch);end
-     T.(label)=delta(:,ch);
- end
- A=struct('SourceFile',[fname '.set'], ...
-     'OutputFile',sprintf('D%d_T%d_M%d_delta_9600ms.xlsx',d,task,m), ...
-     'Trajectories',T,'Labels',labels,'Fs',fs,'WindowStarts',starts, ...
-     'TimeSeconds',timeSec,'R2',r2,'EventCount',nevents, ...
-     'nChannels',numel(labels),'nWindows',numel(starts));
+
+function out=music2_map(files,job,folder,useParallel,progress)
+% Independent jobs write an atomic checkpoint before reporting completion.
+% The parent verifies the run manifest before reading any checkpoints.
+if ~isfolder(folder),mkdir(folder);end
+n=numel(files);
+out=cell(n,1); done=false(n,1);
+for k=1:n
+    f=fullfile(folder,sprintf('record_%04d.mat',k));
+    if ~isfile(f),continue;end
+    try
+        cached=load(f,'recordName','result');
+        if strcmp(cached.recordName,files(k).name)
+            out{k}=cached.result; done(k)=true;
+        end
+    catch err
+        warning('Music2:Cache','Cannot read %s. Recomputing. %s',f,err.message);
+    end
 end
+todo=find(~done); nDone=nnz(done);
+progress.update(nDone);
+if isempty(todo),return;end
+fresh=cell(numel(todo),1);
+if useParallel
+    try
+        q=parallel.pool.DataQueue;
+        listener=afterEach(q,@recordDone);
+        clean=onCleanup(@()delete(listener));
+        parfor j=1:numel(todo)
+            k=todo(j);
+            fresh{j}=runOne(job,files(k),k,folder);
+            send(q,k);
+        end
+        drawnow
+        clear clean
+    catch err
+        clear clean
+        warning('Music2:Retry','Parallel stage interrupted. Retrying unfinished files in series. %s',err.message);
+        out=music2_map(files,job,folder,false,progress);
+        return
+    end
+else
+    for j=1:numel(todo)
+        k=todo(j);
+        fresh{j}=runOne(job,files(k),k,folder);
+        recordDone(k);
+    end
+end
+out(todo)=fresh;
+progress.update(n);
+    function recordDone(~)
+        nDone=nDone+1;progress.update(nDone);
+    end
+end
+
+function result=runOne(job,file,k,folder)
+result=job(file,k);
+recordName=file.name;
+tmp=[tempname(folder) '.mat'];
+save(tmp,'recordName','result','-v7');
+movefile(tmp,fullfile(folder,sprintf('record_%04d.mat',k)),'f');
+end
+
+%% EEG input and MDEA
+
+function [data, fs, times, chanlocs, EEG] = read_set_file(setFile)
+% read_set_no_eeglab
+% Standalone reader for many EEGLAB .set files WITHOUT EEGLAB.
+%
+% INPUT:
+%   setFile : full path to .set file
+%
+% OUTPUT:
+%   data     : EEG data array [nbchan x pnts x trials]
+%   fs       : sampling rate
+%   times    : time vector (if available)
+%   chanlocs : channel locations (if available)
+%   EEG      : loaded EEG struct
+%
+% NOTES:
+% - Works for many .set files saved as MATLAB structs.
+% - Supports embedded data or external .fdt binary data.
+% - Does NOT reproduce all EEGLAB behavior.
+% - Assumes .fdt data are stored as float32 in little-endian order,
+%   which is the common EEGLAB case.
+%
+% Example:
+%   [data, fs, times, chanlocs, EEG] = read_set_no_eeglab('myfile.set');
+%   x = squeeze(data(1,:,1));
+%   t = times / 1000;   % if times are in ms
+%   plot(t, x)
+
+    if nargin < 1 || isempty(setFile)
+        error('You must provide the path to a .set file.');
+    end
+
+    if ~isfile(setFile)
+        error('File not found: %s', setFile);
+    end
+
+    [folder, ~, ext] = fileparts(setFile);
+    if ~strcmpi(ext, '.set')
+        error('Input file must have extension .set');
+    end
+
+    % -------------------- Try loading as MATLAB file --------------------
+    S = load(setFile, '-mat');
+
+    % Find EEG struct
+    if isfield(S, 'EEG')
+        EEG = S.EEG;
+    else
+        % Sometimes the file may directly contain fields instead of EEG
+        % Wrap them into EEG if they look like EEG fields
+        possibleFields = fieldnames(S);
+        if any(strcmpi(possibleFields, 'data')) || any(strcmpi(possibleFields, 'srate'))
+            EEG = S;
+        else
+            error('Could not find EEG struct inside .set file.');
+        end
+    end
+
+    % -------------------- Basic metadata --------------------
+    fs = [];
+    times = [];
+    chanlocs = [];
+
+    if isfield(EEG, 'srate')
+        fs = EEG.srate;
+    end
+
+    if isfield(EEG, 'times')
+        times = EEG.times;
+    else
+        % Construct times if not present
+        if isfield(EEG, 'xmin') && isfield(EEG, 'xmax') && isfield(EEG, 'pnts')
+            times = linspace(EEG.xmin, EEG.xmax, EEG.pnts);
+            % If values look like seconds, user can keep them as seconds.
+            % EEGLAB often stores EEG.times in ms, but xmin/xmax are often in seconds.
+        end
+    end
+
+    if isfield(EEG, 'chanlocs')
+        chanlocs = EEG.chanlocs;
+    end
+
+    % -------------------- Load data --------------------
+    if ~isfield(EEG, 'data')
+        error('EEG struct found, but no EEG.data field exists.');
+    end
+
+    % Case 1: data already numeric inside .set
+    if isnumeric(EEG.data)
+        data = EEG.data;
+        return
+    end
+
+    % Case 2: EEG.data is a filename string pointing to .fdt
+    if ischar(EEG.data) || isstring(EEG.data)
+        fdtName = char(EEG.data);
+
+        % If empty string, then data are missing
+        if isempty(strtrim(fdtName))
+            error('EEG.data is empty. Could not locate embedded data or .fdt filename.');
+        end
+
+        fdtPath = fullfile(folder, fdtName);
+        if ~isfile(fdtPath)
+            error('Companion .fdt file not found: %s', fdtPath);
+        end
+
+        % Read dimensions
+        if ~isfield(EEG, 'nbchan') || ~isfield(EEG, 'pnts')
+            error('Need EEG.nbchan and EEG.pnts to read .fdt data.');
+        end
+
+        nbchan = double(EEG.nbchan);
+        pnts   = double(EEG.pnts);
+
+        if isfield(EEG, 'trials')
+            trials = double(EEG.trials);
+            if isempty(trials) || trials < 1
+                trials = 1;
+            end
+        else
+            trials = 1;
+        end
+
+        nExpected = nbchan * pnts * trials;
+
+        fid = fopen(fdtPath, 'r', 'ieee-le');
+        if fid == -1
+            error('Could not open .fdt file: %s', fdtPath);
+        end
+
+        raw = fread(fid, inf, 'float32=>single');
+        fclose(fid);
+
+        if numel(raw) ~= nExpected
+            error(['Size mismatch reading .fdt file.\n' ...
+                   'Expected %d float32 values but found %d.\n' ...
+                   'Check whether this .set/.fdt pair uses a different format.'], ...
+                   nExpected, numel(raw));
+        end
+
+        data = reshape(raw, [nbchan, pnts, trials]);
+        return
+    end
+
+    error('Unsupported EEG.data format in this .set file.');
+end
+
+function [delta, Info] = MDEAcorrected(Data, Stripesize, Rule, ST, EN, PLOT)
+% MDEACORRECTED  Robust Modified Diffusion Entropy Analysis.
+%
+%   delta = MDEAcorrected(Data, Stripesize, Rule, ST, EN, PLOT)
+%   [delta, Info] = MDEAcorrected(...)
+%
+% This revised version preserves the logic of the original MDEA function:
+%   1) normalize Data to [0,1]
+%   2) detect events when the signal changes amplitude stripe
+%   3) construct a diffusion trajectory according to Rule
+%   4) estimate Shannon entropy versus log10 diffusion lag
+%   5) estimate delta as the slope over the fractional fit interval [ST,EN]
+%
+% INPUTS
+%   Data       : numeric time series vector.
+%   Stripesize : stripe width after normalization to [0,1].
+%   Rule       :  1  -> +1 at each event and cumulative sum
+%                -1  -> random +/-1 at each event and cumulative sum
+%                 0  -> random +/-1 state between events and cumulative sum
+%   ST, EN     : fractions of the lag-vector length, rounded to inclusive indices.
+%                Example: ST=0.2, EN=0.8.
+%   PLOT       : 1 to show the signal and MDEA entropy fit; 0 otherwise.
+%
+% OUTPUTS
+%   delta      : estimated scaling exponent. NaN if it cannot be estimated.
+%   Info       : optional diagnostics structure.
+%
+% Main corrections relative to the previous implementation:
+%   * protects against constant, NaN/Inf, empty, and too-short inputs
+%   * validates all analysis parameters
+%   * avoids indexing errors when no events are detected
+%   * uses only actually computed displacements (no zero padding)
+%   * RETAINS legitimate zero displacements in the entropy distribution
+%   * permits windows ending exactly at the last sample
+%   * fixes Rule=0 initialization of the first state
+%   * fits only finite entropy points and requires at least two points
+%   * makes plotting safe for short lag vectors
+%
+% Reference:
+% Mahmoodi, Korosh, et al. "Complexity synchronization: a measure of
+% interaction between the brain, heart and lungs." Scientific Reports 13.1
+% (2023): 11433.
+
+%% Defaults for outputs
+
+delta = NaN;
+Info = struct('NormalizedData', [], ...
+              'Event', [], ...
+              'StartEvent', [], ...
+              'Diff', [], ...
+              'Lag', [], ...
+              'LogLag', [], ...
+              'Entropy', [], ...
+              'FitMask', [], ...
+              'FitLine', [NaN NaN], ...
+              'R2', NaN, ...
+              'NumEvents', 0, ...
+              'NumFitPoints', 0);
+
+%% Validate inputs
+
+if nargin ~= 6
+    error('MDEA requires exactly 6 inputs: Data, Stripesize, Rule, ST, EN, PLOT.');
+end
+
+if ~isnumeric(Data) || ~isvector(Data) || isempty(Data)
+    error('Data must be a nonempty numeric vector.');
+end
+
+Data = double(Data(:));
+
+if any(~isfinite(Data))
+    warning('MDEA:NonFiniteData', 'Data contains NaN or Inf. Returning delta = NaN.');
+    return;
+end
+
+if ~isscalar(Stripesize) || ~isfinite(Stripesize) || Stripesize <= 0 || Stripesize > 1
+    error('Stripesize must be a finite scalar in the interval (0,1].');
+end
+
+if ~isscalar(Rule) || ~ismember(Rule, [-1 0 1])
+    error('Rule must be exactly 1, -1, or 0.');
+end
+
+if ~isscalar(ST) || ~isscalar(EN) || ~isfinite(ST) || ~isfinite(EN) || ...
+        ST < 0 || EN > 1 || ST >= EN
+    error('ST and EN must satisfy 0 <= ST < EN <= 1.');
+end
+
+if ~isscalar(PLOT) || ~ismember(PLOT, [0 1])
+    error('PLOT must be 0 or 1.');
+end
+
+LengthData = numel(Data);
+if LengthData < 20
+    warning('MDEA:TooShort', 'Data is too short for a stable MDEA estimate. Returning delta = NaN.');
+    return;
+end
+
+%% Normalize Data to [0,1] robustly
+
+xmin = min(Data);
+xmax = max(Data);
+xrange = xmax - xmin;
+
+if xrange <= eps(max(abs([xmin xmax])))
+    warning('MDEA:ConstantData', 'Data is constant or numerically constant. Returning delta = NaN.');
+    return;
+end
+
+Data = (Data - xmin) ./ xrange;
+Info.NormalizedData = Data;
+
+%% Extract stripe-transition events
+% One event is recorded whenever two adjacent samples belong to different
+% stripes. This intentionally preserves the event definition in the original
+% MDEA function: a transition counts as one event regardless of how many
+% stripe boundaries are crossed between the two samples.
+
+stripe = floor(Data ./ Stripesize);
+
+Event = zeros(LengthData, 1);
+Event(1) = 1;  % preserve original diffusion initialization
+Event(2:end) = double(diff(stripe) ~= 0);
+
+% StartEvent is the set of genuine stripe-transition times; Event(1)=1 is
+% an initialization point and is intentionally not included here.
+StartEvent = find(Event(2:end) == 1) + 1;
+
+Info.Event = Event;
+Info.StartEvent = StartEvent;
+Info.NumEvents = numel(StartEvent);
+
+if isempty(StartEvent)
+    warning('MDEA:NoEvents', 'No stripe-transition events were detected. Returning delta = NaN.');
+    return;
+end
+
+%% Construct diffusion trajectory
+
+switch Rule
+    case 1
+        Diff = cumsum(Event);
+
+    case -1
+        State0 = zeros(LengthData, 1);
+        eventIdx = find(Event == 1);
+        signs = ones(numel(eventIdx),1);
+        signs(rand(numel(eventIdx),1) >= 0.5) = -1;
+        State0(eventIdx) = signs;
+        Diff = cumsum(State0);
+
+    case 0
+        % Assign a random +/-1 state at each event, then hold that state
+        % between events. The original code did not initialize State00(1),
+        % causing an unintended leading zero state; that is corrected here.
+        State0 = zeros(LengthData, 1);
+        eventIdx = find(Event == 1);
+        signs = ones(numel(eventIdx),1);
+        signs(rand(numel(eventIdx),1) >= 0.5) = -1;
+        State0(eventIdx) = signs;
+
+        State00 = zeros(LengthData, 1);
+        State00(1) = State0(1);
+        for ee = 2:LengthData
+            if State0(ee) == 0
+                State00(ee) = State00(ee-1);
+            else
+                State00(ee) = State0(ee);
+            end
+        end
+        Diff = cumsum(State00);
+end
+
+Info.Diff = Diff;
+
+%% Evaluate Shannon entropy of diffusion displacements
+
+ll = floor(log(LengthData) / log(1.2)) - 5;
+if ll < 2
+    warning('MDEA:TooFewLags', 'Too few diffusion lags are available. Returning delta = NaN.');
+    return;
+end
+
+% Preserve the original logarithmic lag construction.
+Delh = floor(1.2 .^ (1:ll));
+Delh = Delh(Delh >= 1 & Delh < LengthData);
+
+if numel(Delh) < 2
+    warning('MDEA:TooFewLags', 'Too few unique diffusion lags are available. Returning delta = NaN.');
+    return;
+end
+
+DE = nan(1, numel(Delh));
+Ndisp = zeros(1, numel(Delh));
+
+for q = 1:numel(Delh)
+    del = Delh(q);
+
+    % Only use event starts for which idx0+del is a valid Diff index.
+    % This avoids zero-padding HH and keeps genuine zero displacements.
+    validStarts = StartEvent(StartEvent + del <= LengthData);
+    Ndisp(q) = numel(validStarts);
+
+    if isempty(validStarts)
+        continue;
+    end
+
+    XF = Diff(validStarts + del) - Diff(validStarts);
+    XF = round(XF);  % diffusion displacements are integer-valued here
+
+    if isempty(XF)
+        continue;
+    end
+
+    xminXF = min(XF);
+    xmaxXF = max(XF);
+    binEdges = (xminXF - 0.5):(xmaxXF + 0.5);
+
+    % histcounts requires at least two edges. A degenerate distribution has
+    % Shannon entropy zero, which is a valid result rather than an error.
+    if numel(binEdges) < 2
+        DE(q) = 0;
+        continue;
+    end
+
+    counts = histcounts(XF, binEdges);
+    counts = counts(counts > 0);
+
+    if isempty(counts)
+        continue;
+    end
+
+    Pc = counts ./ sum(counts);
+    DE(q) = -sum(Pc .* log10(Pc));
+end
+
+de = log10(double(Delh));
+
+Info.Lag = Delh;
+Info.LogLag = de;
+Info.Entropy = DE;
+Info.NumDisplacements = Ndisp;
+
+%% Select fit region robustly
+
+nLag = numel(de);
+Starr = max(1, round(ST * nLag));
+endd = min(nLag, round(EN * nLag));
+
+% Preserve the fractional-index interpretation of ST and EN, but make sure
+% the selected interval is valid and includes at least two candidate points.
+if Starr >= endd
+    Starr = max(1, floor(ST*nLag) + 1);
+    endd = min(nLag, ceil(EN*nLag));
+end
+
+candidateMask = false(1,nLag);
+if Starr <= endd
+    candidateMask(Starr:endd) = true;
+end
+fitMask = candidateMask & isfinite(DE) & isfinite(de);
+
+Info.FitMask = fitMask;
+Info.NumFitPoints = sum(fitMask);
+
+if sum(fitMask) < 2
+    warning('MDEA:InsufficientFitPoints', ...
+        'Fewer than two finite entropy points are available in the fit region. Returning delta = NaN.');
+    return;
+end
+
+%% Linear fit to estimate delta
+
+FitLine = polyfit(de(fitMask), DE(fitMask), 1);
+delta = FitLine(1);
+Info.FitLine = FitLine;
+
+fitY = polyval(FitLine, de(fitMask));
+y = DE(fitMask);
+SSE = sum((y - fitY).^2);
+SST = sum((y - mean(y)).^2);
+if SST > 0
+    Info.R2 = 1 - SSE/SST;
+elseif SSE == 0
+    Info.R2 = 1;
+end
+
+%% Optional plots
+
+if PLOT == 1
+    figure('Color','w');
+
+    subplot(1,2,1)
+    plot(Data ./ Stripesize, 'LineWidth', 1)
+    xlabel('t')
+    ylabel('Normalized X(t) / stripe size')
+    title('Signal and stripe index scale')
+    grid on
+
+    subplot(1,2,2)
+    plot(de, DE, '+', 'MarkerSize', 7, 'LineWidth', 1.2)
+    hold on
+    plot(de(fitMask), polyval(FitLine,de(fitMask)), 'r--', 'LineWidth', 1.5)
+    xlabel('log_{10}(l)')
+    ylabel('S(l)')
+    title(sprintf('MDEA: \\delta = %.3f, R^2 = %.3f', delta, Info.R2))
+    legend('Entropy', 'Linear fit', 'Location', 'northwest')
+    grid on
+end
+
+end
+
 function [delta,D]=musicCorrectedMDEAwindow(w,P,plotFlag)
-% The ONLY scaling estimator is the user's corrected event-started MDEAcorrected.m.
+% The ONLY scaling estimator is the user's corrected event-started MDEAcorrected function.
 % Its Info structure supplies real fit R2 and stripe-transition event counts.
 % Every diffusion displacement starts at a detected stripe-transition event.
 if nargin<3,plotFlag=0;end
 w=double(w(:));
-D=struct('R2',NaN,'NumEvents',0,'events',zeros(numel(w),1));
+D=struct('R2',NaN,'NumEvents',NaN,'events',zeros(numel(w),1));
 delta=NaN;
 if numel(w)<16 || any(~isfinite(w)) || max(w)==min(w)
     return;
@@ -429,4555 +994,28 @@ end
 if ~isscalar(delta)||~isreal(delta)||~isfinite(delta),delta=NaN;end
 end
 
-function progressWaitbar(k,wb,clock0,n)
- persistent completed
- if isempty(k),completed=0;return;end
- if isempty(completed),completed=0;end
- completed=completed+1;elapsed=toc(clock0);eta=elapsed/max(completed,1)*(n-completed);
- msg=sprintf('MDEA %d/%d | elapsed %s | ETA %s',completed,n,fmtTime(elapsed),fmtTime(eta));
- fprintf('%s: %s\n',msg,num2str(k));
- if isgraphics(wb),waitbar(completed/n,wb,msg);end
+%% Study cohort and sensitivity checks
+
+function music2_pilot(files,P,OUT)
+% Numerical self-test and the original exploratory channel sweep.
+music2_mdea_selftest(P,OUT);
+if ~isfile(fullfile(OUT,'WINDOW_OVERLAP_SENSITIVITY','SWEEP_COMPLETE.txt'))
+    music2_window_overlap_sweep(files,P,OUT);
+    fid=fopen(fullfile(OUT,'WINDOW_OVERLAP_SENSITIVITY','SWEEP_COMPLETE.txt'),'w');
+    fprintf(fid,'Completed channel sweep.');fclose(fid);
+end
+if P.InteractivePreviews
+    [data,fs,~,loc]=read_set_file(fullfile(files(1).folder,files(1).name));
+    ch=find(ismember(upper(string({loc.labels})),["F3","CZ","O1","FT7"]),1);
+    if isempty(ch),ch=1;end
+    [d,~]=musicCorrectedMDEAwindow(data(ch,1:round(P.WindowSeconds*fs)),P,1);
+    assert(isfinite(d),'Invalid primary MDEA preview.');
+    f=gcf;
+    choice=questdlg('Continue with these fixed Music2 settings?', 'MDEA preview','Continue','Abort','Continue');
+    if isgraphics(f),close(f);end
+    assert(strcmp(choice,'Continue'),'Preview cancelled.');
 end
-
-function X = select_paper_cs_example(Results,EEGGroupNames,Alpha)
-% Select a REAL auditory-centered example for the explanatory CS figure.
-% and choose the reliable/significant example with |CS| closest to 0.80.
-X=table();
-if isempty(Results), return; end
-
-isBrain = ismember(Results.Feature1,EEGGroupNames) & ismember(Results.Feature2,EEGGroupNames);
-% Results contains symmetric maps; keep one orientation robustly by indices.
-isUnique = Results.Feature1_Index < Results.Feature2_Index;
-Q=Results(isBrain & isUnique & isfinite(Results.CS),:);
-if isempty(Q), return; end
-
-targetCS=0.80;
-isAud = strcmp(Q.Feature1,'Auditory') | strcmp(Q.Feature2,'Auditory');
-A=Q(isAud,:);
-
-% Prefer a temporal-centered example near |CS| = 0.80 so Figure 1 remains
-% aligned with the auditory-system interpretation after hemispheric splitting.
-if isempty(A), A=Q; end
-
-sig=A.Reliable & isfinite(A.p_eff_int) & A.p_eff_int < Alpha;
-if any(sig)
-    C=A(sig,:);
-elseif any(A.Reliable)
-    C=A(A.Reliable,:);
-else
-    C=A;
-end
-[~,ix]=min(abs(abs(C.CS)-targetCS));
-X=C(ix,:);
-end
-
-function plot_paper_cs_example(X,MapStore,EEGGroupNames,CorrelationMethod)
-subject=char(string(X.Subject(1)));
-task=char(string(X.Task(1)));
-f1=char(string(X.Feature1(1)));
-f2=char(string(X.Feature2(1)));
-cs=X.CS(1); p=X.p_eff_int(1);
-m=find(strcmp({MapStore.Subject},subject) & strcmp({MapStore.Task},task),1);
-if isempty(m), error('Selected CS example not found in MapStore.'); end
-labels=cellstr(string(MapStore(m).groupLabels1));
-i1=find(strcmp(labels,f1),1); i2=find(strcmp(labels,f2),1);
-if isempty(i1)||isempty(i2), error('Selected CS-example groups are missing from MapStore.'); end
-x=MapStore(m).G(i1,:)'; y=MapStore(m).G(i2,:)';
-if isfield(MapStore,'timeVec') && ~isempty(MapStore(m).timeVec), tt=MapStore(m).timeVec(:); else, tt=(1:min(numel(x),numel(y)))'; end
-n=min([numel(tt),numel(x),numel(y)]); tt=tt(1:n); x=x(1:n); y=y(1:n);
-ok=isfinite(tt)&isfinite(x)&isfinite(y); tt=tt(ok); x=x(ok); y=y(ok);
-ax=axes; hold(ax,'on'); box(ax,'on');
-plot(ax,tt,x,'LineWidth',2.4); plot(ax,tt,y,'LineWidth',2.4);
-xlabel(ax,'Slice #'); ylabel(ax,'Scaling exponent \delta(t)');
-legend(ax,{display_group_name(f1),display_group_name(f2)},'Interpreter','none','Location','best','FontSize',28);
-title(ax,sprintf('Scaling-exponent time series   CS = %.3f, p %s',cs,format_pvalue(p)),'FontWeight','bold','FontSize',18);
-end
-
-function s=format_pvalue(p)
-if ~isfinite(p), s='= n/a';
-elseif p<0.001, s='< 0.001';
-else, s=sprintf('= %.3f',p);
-end
-end
-
-
-function plot_t00_reference_network_v25(Results,t0,EEGGroups)
-pairs=nchoosek(1:numel(EEGGroups),2); np=size(pairs,1); w=nan(np,1);
-for e=1:np
- a=EEGGroups{pairs(e,1)}; b=EEGGroups{pairs(e,2)};
- z=Results(strcmp(Results.Task,t0) & ((strcmp(Results.Feature1,a)&strcmp(Results.Feature2,b)) | (strcmp(Results.Feature1,b)&strcmp(Results.Feature2,a))),:);
- v=z.CS(isfinite(z.CS)); w(e)=mean(v,'omitnan');
-end
-th=linspace(pi/2,pi/2+2*pi,numel(EEGGroups)+1); th(end)=[]; pos=[cos(th(:)) sin(th(:))];
-ax=axes; hold(ax,'on'); axis(ax,'equal'); axis(ax,'off'); title(ax,'Rest: within-brain functional Complexity Synchronization','FontWeight','bold','FontSize',18);
-for e=1:np
- i=pairs(e,1); j=pairs(e,2); if ~isfinite(w(e)),continue;end
- lw=.35+7.65*min(abs(w(e)),1); if w(e)<0,col=[.88 .08 .08];else,col=[0 0 0];end
- plot(ax,pos([i j],1),pos([i j],2),'-','Color',col,'LineWidth',lw);
- mid=mean(pos([i j],:),1);
- if abs(pos(i,1)-pos(j,1))<.15, mid(2)=mid(2)+.22; elseif abs(pos(i,2)-pos(j,2))<.15, mid(1)=mid(1)+.28; end
- text(ax,mid(1),mid(2),sprintf('%.2f',w(e)),'FontSize',24,'HorizontalAlignment','center','BackgroundColor','w','Margin',1);
-end
-scatter(ax,pos(:,1),pos(:,2),110,'filled','MarkerFaceColor',[0.95 0.05 0.50],'MarkerEdgeColor','k','LineWidth',1,'Tag','KMNetworkNode');
-for i=1:numel(EEGGroups)
- p=1.19*pos(i,:); if abs(pos(i,2))<.20,p(2)=p(2)+.12;end
- text(ax,p(1),p(2),short_one(EEGGroups{i}),'FontSize',24,'FontWeight','bold','HorizontalAlignment','center');
-end
-xlim(ax,[-1.58 1.72]); ylim(ax,[-1.45 1.45]);
-add_vertical_thickness_key(ax,[0 .25 .50 .75 1],1,'|CS|',[1.28 .82]);
-end
-
-function q=bh_fdr_vector_v25(p)
-q=nan(size(p));ii=find(isfinite(p));if isempty(ii),return;end
-[ps,o]=sort(p(ii));m=numel(ps);a=ps(:).*m./(1:m)';
-a=flipud(cummin(flipud(a)));a=min(a,1);q(ii(o))=a;
-end
-
-function S = summarize_channel_coverage_qc(C, groupNames, taskList)
-% All-trial and per-task coverage summaries; do not conflate file counts
-% with independent musicians (Subject is a participant-context identifier).
-S = table();
-if isempty(C), return; end
-for g = 1:numel(groupNames)
-    group = groupNames{g};
-    for t = 0:numel(taskList)
-        if t == 0
-            task = 'ALL';
-            ix = strcmp(C.EEGGroup,group);
-        else
-            task = taskList{t};
-            ix = strcmp(C.EEGGroup,group) & strcmp(C.Task,task);
-        end
-        R = C(ix,:);
-        if isempty(R), continue; end
-        counts = double(R.FoundChannels);
-        included = logical(R.Included);
-        good = counts(included);
-        if isempty(good)
-            medianGood = NaN; minGood = NaN; maxGood = NaN;
-        else
-            medianGood = median(good);
-            minGood = min(good); maxGood = max(good);
-        end
-        row = table({task},{group},R.ExpectedChannels(1),R.RequiredChannels(1), ...
-            height(R),numel(unique(R.Subject)),sum(included),sum(~included), ...
-            median(counts),min(counts),max(counts),medianGood,minGood,maxGood, ...
-            'VariableNames',{'Task','EEGGroup','NominalChannels','MinimumRequired', ...
-            'NFiles','NUniqueParticipantContexts','NIncludedFiles','NExcludedFiles', ...
-            'MedianFound','MinFound','MaxFound','MedianIncluded','MinIncluded','MaxIncluded'});
-        S = [S;row]; %#ok<AGROW>
-    end
-end
-end
-
-function write_frontal14_reporting_notes(outputFolder, C, S)
-% Reporting notes, not an automatic inference about the reasons for absent edges.
-path = fullfile(outputFolder,'FRONTAL14_METHODS_AND_QC_NOTES.txt');
-fid = fopen(path,'w');
-if fid < 0, warning('Could not write coverage notes: %s',path); return; end
-cleaner = onCleanup(@() fclose(fid)); %#ok<NASGU>
-fprintf(fid,'FINAL FIVE-NODE MUSIC-FUNCTIONAL ANALYSIS: METHODS AND QC NOTES\n');
-fprintf(fid,'=========================================\n\n');
-fprintf(fid,'Node definitions: A=6, F=14, M=11, P=13, O=7 (51 nominal electrodes).\n');
-fprintf(fid,'F: AF3 AF4 AF7 AF8 AFz F1 F2 F3 F4 F5 F6 F7 F8 Fz.\n');
-fprintf(fid,'Each node is retained only if at least max(2,ceil(0.30*nominal channels))\n');
-fprintf(fid,'columns are found and its averaged trajectory has finite values.\n');
-fprintf(fid,'Actual per-file membership is in BrainCS_analysis.xlsx / ChannelCoverage.\n');
-fprintf(fid,'Summary by group and task is in CoverageSummary and CSV.\n');
-fprintf(fid,'An absent A edge in an individual network can reflect missing/invalid group\n');
-fprintf(fid,'coverage; inspect ChannelCoverage before attributing the reason.\n\n');
-fprintf(fid,'Primary comparisons are each musical task versus Rest; no direct task-discrimination tests are reported.\n');
-fprintf(fid,'WeightedNetworkT0 and M1M2_Similarity_T0; do not use raw file count.\n');
-fprintf(fid,'Dyad 9 excluded before analysis; retained 8 dyads contain 16 independent musicians.\n\n');
-fprintf(fid,'Statistical interpretation: complete-case Friedman omnibus and paired\n');
-fprintf(fid,'Rest-referenced contrasts answer different questions. Report both.\n');
-fprintf(fid,'FDR for edges is across six task contrasts within each connection,\n');
-fprintf(fid,'with no additional all-edge correction in this run; state the family explicitly.\n');
-fprintf(fid,'Frontal grouping was refined after examining exploratory results;\n');
-fprintf(fid,'do not describe it as a prospectively frozen confirmatory parcellation.\n');
-fprintf(fid,'Dyadic fingerprint convergence compares WITHIN-brain networks of partners;\n');
-fprintf(fid,'it is not direct interbrain Complexity Synchronization.\n\n');
-fprintf(fid,'QC: total group x file rows = %d; excluded rows = %d.\n',height(C),sum(~C.Included));
-for i=1:height(S)
- if strcmp(S.Task{i},'ALL')
-  fprintf(fid,'%s: nominal=%d, required=%d, found median=%g range=[%g,%g], included=%d/%d files.\n', ...
-   S.EEGGroup{i},S.NominalChannels(i),S.MinimumRequired(i),S.MedianFound(i), ...
-   S.MinFound(i),S.MaxFound(i),S.NIncludedFiles(i),S.NFiles(i));
- end
-end
-end
-
-function [G, groupLabelsOut, groupSourceLabels, groupCounts, timeVec, coverageTable, hasAmplColumn, hasUsableAmpl] = ...
-    read_km_multimodal_scaling_series(filename, EEGGroupNames, ExtraGroupNames, ...
-    MinChannelsPerGroupAbsolute, MinFractionChannelsPerGroup)
-
-    T = readtable(filename, 'VariableNamingRule', 'preserve');
-    varNames = T.Properties.VariableNames;
-    lowerNames = lower(varNames);
-
-    timeVec = [];
-    tIdx = find(strcmpi(varNames, 't') | strcmpi(varNames, 'time'), 1);
-    if ~isempty(tIdx) && isnumeric(T{:,tIdx})
-        timeVec = double(T{:,tIdx});
-    end
-
-    % Music amplitude is OPTIONAL and is detected strictly from the header.
-    amplIdx = find(strcmpi(varNames,'Ampl') | strcmpi(varNames,'Amp') | strcmpi(varNames,'Amplitude'),1);
-    hasAmplColumn = ~isempty(amplIdx);
-    hasUsableAmpl = hasAmplColumn && isnumeric(T{:,amplIdx}) && any(isfinite(double(T{:,amplIdx}))) ...
-        && std(double(T{:,amplIdx}),'omitnan') > 0;
-
-    nEEG = numel(EEGGroupNames);
-    nTime = height(T);
-    Gtmp = nan(nEEG, nTime);
-    srcTmp = cell(nEEG,1);
-    cntTmp = zeros(nEEG,1);
-
-    expectedCounts = functional_group_expected_counts(EEGGroupNames);
-    requiredCounts = max(MinChannelsPerGroupAbsolute, ceil(MinFractionChannelsPerGroup .* expectedCounts));
-
-    reserved = ismember(lowerNames, {'t','time','pitch','ampl','amp','amplitude','ecg','resp','respiration'});
-    colGroups = cell(size(varNames));
-    for c = 1:numel(varNames)
-        if reserved(c) || ~isnumeric(T{:,c})
-            colGroups{c} = 'Other';
-        else
-            colGroups{c} = get_channel_group(varNames{c});
-        end
-    end
-
-    for g = 1:nEEG
-        idx = strcmp(colGroups, EEGGroupNames{g});
-        cntTmp(g) = sum(idx);
-        srcTmp{g} = strjoin(varNames(idx), ', ');
-        if cntTmp(g) >= requiredCounts(g)
-            X = double(T{:,idx});
-            Gtmp(g,:) = mean(X, 2, 'omitnan')';
-        end
-    end
-
-    keepEEG = cntTmp >= requiredCounts(:) & any(isfinite(Gtmp),2);
-    G = Gtmp(keepEEG,:);
-    groupLabelsOut = EEGGroupNames(keepEEG)';
-    groupSourceLabels = srcTmp(keepEEG);
-    groupCounts = cntTmp(keepEEG);
-
-    coverageTable = table(EEGGroupNames(:), expectedCounts(:), cntTmp(:), requiredCounts(:), ...
-        cntTmp(:)./expectedCounts(:), keepEEG(:), srcTmp(:), ...
-        'VariableNames', {'EEGGroup','ExpectedChannels','FoundChannels','RequiredChannels', ...
-        'CoverageFraction','Included','SourceLabels'});
-
-    for e = 1:numel(ExtraGroupNames)
-        nm = ExtraGroupNames{e};
-        switch nm
-            case 'ECG'
-                idx = find(strcmpi(varNames,'ECG'),1);
-            case 'RESP'
-                idx = find(strcmpi(varNames,'RESP') | strcmpi(varNames,'Respiration'),1);
-            case 'Ampl'
-                idx = amplIdx;
-            otherwise
-                idx = [];
-        end
-        if ~isempty(idx) && isnumeric(T{:,idx})
-            x = double(T{:,idx})';
-            if any(isfinite(x)) && std(x,'omitnan') > 0
-                G(end+1,:) = x; %#ok<AGROW>
-                groupLabelsOut{end+1,1} = nm; %#ok<AGROW>
-                groupSourceLabels{end+1,1} = varNames{idx}; %#ok<AGROW>
-                groupCounts(end+1,1) = 1; %#ok<AGROW>
-            end
-        end
-    end
-end
-
-function expectedCounts = functional_group_expected_counts(EEGGroupNames)
-    expectedCounts = zeros(1,numel(EEGGroupNames));
-    for i = 1:numel(EEGGroupNames)
-        switch EEGGroupNames{i}
-            case 'Auditory',              expectedCounts(i)=6;
-            case 'Frontal-Executive',     expectedCounts(i)=14;
-            case 'Sensorimotor',          expectedCounts(i)=11;
-            case 'Parietal',              expectedCounts(i)=13;
-            case 'Occipital',             expectedCounts(i)=7;
-            otherwise,                    expectedCounts(i)=1;
-        end
-    end
-end
-
-function save_single_km_subject_maps(dataFolder, subjectName, taskName, dyadName, participantName, CSmap, Relmap, Pmap, Neffmap, groupLabels, groupSourceLabels, groupCounts, G, timeVec)
-    outName = fullfile(dataFolder, sprintf('%s_%s_within_subject_KM_multimodal_maps.mat', subjectName, taskName));
-    save(outName, 'CSmap', 'Relmap', 'Pmap', 'Neffmap', 'groupLabels', 'groupSourceLabels', 'groupCounts', 'G', 'timeVec', 'subjectName', 'dyadName', 'participantName', 'taskName');
-end
-
-function statusText = parallel_status_string(UseParallel)
-    if UseParallel
-        statusText = 'PARFOR';
-    else
-        statusText = 'serial FOR';
-    end
-end
-
-
-function [CS, reliable, p_eff_int, Neff_int, N, p_circshift, p_phase, CI_low, CI_high] = ...
-    run_one_subject_pair(p, G, nG, PLOT, NSurr, NBoot, Alpha, MinNeff, Strength, SkipSelfPairs, UseDeltaDiffForCS, CorrelationMethod)
-
-    [g1, g2] = ind2sub([nG, nG], p);
-
-    CS = NaN;
-    reliable = false;
-    p_eff_int = NaN;
-    Neff_int = NaN;
-    N = NaN;
-    p_circshift = NaN;
-    p_phase = NaN;
-    CI_low = NaN;
-    CI_high = NaN;
-
-    % Do not test a feature against itself. It would trivially give CS = 1.
-    if SkipSelfPairs && g1 == g2
-        return;
-    end
-
-    [CS, reliable, p_eff_int, Neff_int, N, p_circshift, p_phase, CI_low, CI_high] = ...
-        run_one_group_pair(p, G, G, nG, PLOT, NSurr, NBoot, Alpha, MinNeff, Strength, UseDeltaDiffForCS, CorrelationMethod);
-
-end
-
-function [CS, reliable, p_eff_int, Neff_int, N, p_circshift, p_phase, CI_low, CI_high] = ...
-    run_one_group_pair(p, G1, G2, nG1, PLOT, NSurr, NBoot, Alpha, MinNeff, Strength, UseDeltaDiffForCS, CorrelationMethod)
-
-    % Convert linear index to group indices.
-    [g1, g2] = ind2sub([nG1, size(G2,1)], p);
-
-    x = G1(g1,:)';
-    y = G2(g2,:)';
-
-    ok = isfinite(x) & isfinite(y);
-    x = x(ok);
-    y = y(ok);
-
-    CS = NaN;
-    reliable = false;
-    p_eff_int = NaN;
-    Neff_int = NaN;
-    N = numel(x);
-    p_circshift = NaN;
-    p_phase = NaN;
-    CI_low = NaN;
-    CI_high = NaN;
-
-    if numel(x) < 10 || std(x)==0 || std(y)==0
-        return;
-    end
-
-    % Optional first-difference analysis.
-    % This computes CS on changes in scaling exponent rather than on the
-    % raw, slowly varying delta(t) trajectories:
-    %   ddelta(t) = delta(t+1) - delta(t)
-    % It reduces overlap-driven autocorrelation and slow common trends.
-    if UseDeltaDiffForCS
-        x = diff(x);
-        y = diff(y);
-
-        ok = isfinite(x) & isfinite(y);
-        x = x(ok);
-        y = y(ok);
-        N = numel(x);
-
-        if numel(x) < 10 || std(x)==0 || std(y)==0
-            return;
-        end
-    end
-
-    delta1 = x;
-    delta2 = y;
-
-    % Spearman CS is Pearson CS after rank transformation.
-    % This makes the reliability test evaluate rank-based CS as well.
-    if strcmpi(CorrelationMethod, 'Spearman')
-        [delta1, delta2] = paired_rank_transform(delta1, delta2);
-    end
-
-    R = CS_reliability_test_scaling_series_Strength( ...
-        delta1, delta2, PLOT, ...
-        'NSurr', NSurr, ...
-        'NBoot', NBoot, ...
-        'Alpha', Alpha, ...
-        'MinNeff', MinNeff, ...
-        'Strength', Strength);
-
-    CS = R.CS;
-    reliable = R.reliable;
-    p_eff_int = R.p_eff_int;
-    Neff_int = R.Neff_int;
-    N = R.N;
-    p_circshift = R.p_circshift;
-    p_phase = R.p_phase;
-    CI_low = R.CI_block(1);
-    CI_high = R.CI_block(2);
-
-end
-
-function [X, labels] = read_channel_scaling_series(filename)
-
-    T = readtable(filename, 'VariableNamingRule', 'preserve');
-
-    labels = cell(height(T),1);
-
-    % Try to get channel labels from first nonnumeric/text column.
-    gotLabels = false;
-    for c = 1:width(T)
-        col = T{:,c};
-        if iscell(col) || isstring(col) || iscategorical(col)
-            labels = cellstr(string(col));
-            gotLabels = true;
-            break;
-        end
-    end
-
-    if ~gotLabels
-        for i = 1:height(T)
-            labels{i} = sprintf('Ch%d', i);
-        end
-    end
-
-    % Numeric columns are scaling windows.
-    isNumCol = false(1,width(T));
-    for c = 1:width(T)
-        isNumCol(c) = isnumeric(T{:,c});
-    end
-
-    X = T{:,isNumCol};
-    X = double(X);
-
-    if isempty(X)
-        error('No numeric scaling columns found in %s', filename);
-    end
-
-    % Expected orientation:
-    % rows = EEG channels
-    % columns = scaling time windows.
-    if size(X,1) < 2 || size(X,2) < 10
-        warning('Unusual size in %s: rows=%d, columns=%d', filename, size(X,1), size(X,2));
-    end
-
-end
-
-function [G, groupLabelsOut, groupChannelLabels, groupCounts] = ...
-    average_scaling_by_channel_group(X, labels, GroupNames, MinChannelsPerGroup)
-
-    nGroups = numel(GroupNames);
-    nTime = size(X,2);
-
-    Gtmp = nan(nGroups, nTime);
-    groupChannelLabelsTmp = cell(nGroups,1);
-    groupCountsTmp = zeros(nGroups,1);
-
-    channelGroups = cell(size(labels));
-    for i = 1:numel(labels)
-        channelGroups{i} = get_channel_group(labels{i});
-    end
-
-    for g = 1:nGroups
-        idx = strcmp(channelGroups, GroupNames{g});
-
-        groupCountsTmp(g) = sum(idx);
-        groupChannelLabelsTmp{g} = strjoin(labels(idx), ', ');
-
-        if groupCountsTmp(g) >= MinChannelsPerGroup
-            Gtmp(g,:) = mean(X(idx,:), 1, 'omitnan');
-        end
-    end
-
-    keep = groupCountsTmp >= MinChannelsPerGroup & any(isfinite(Gtmp),2);
-
-    G = Gtmp(keep,:);
-    groupLabelsOut = GroupNames(keep)';
-    groupChannelLabels = groupChannelLabelsTmp(keep);
-    groupCounts = groupCountsTmp(keep);
-
-end
-
-function groupName = get_channel_group(label)
-
-    % Five-node music-functional model:
-    % Auditory / Frontal-Executive / Sensorimotor / Parietal / Occipital.
-    L = upper(strtrim(char(label)));
-    L = erase(L, ' '); L = erase(L, '-'); L = erase(L, '_');
-    if contains(L,'.')
-        parts = split(L,'.'); L = parts{1};
-    end
-
-    Auditory = {'FT7','FT8','T7','T8','TP7','TP8'};
-    FrontalExecutive = {'AF3','AF4','AF7','AF8','AFZ','F1','F2','F3','F4','F5','F6','F7','F8','FZ'};
-    Sensorimotor = {'FC1','FC2','FC3','FC4', ...
-                    'C1','C2','C3','C4','C5','C6','CZ'};
-    Parietal = {'CP1','CP2','CP3','CP4', ...
-                'P1','P2','P3','P4','P5','P6','P7','P8','PZ'};
-    Occipital = {'PO3','PO4','PO7','PO8','O1','O2','OZ'};
-
-    if ismember(L,Auditory),                   groupName='Auditory';
-    elseif ismember(L,FrontalExecutive),       groupName='Frontal-Executive';
-    elseif ismember(L,Sensorimotor),           groupName='Sensorimotor';
-    elseif ismember(L,Parietal),               groupName='Parietal';
-    elseif ismember(L,Occipital),              groupName='Occipital';
-    else,                                      groupName='Other';
-    end
-end
-
-function save_single_channelgroup_maps(dataFolder, dyadName, taskName, ...
-    CSmap, Relmap, Pmap, Neffmap, ...
-    groupLabels1, groupLabels2, ...
-    groupChannelLabels1, groupChannelLabels2, ...
-    groupCounts1, groupCounts2, G1, G2)
-
-    outName = fullfile(dataFolder, sprintf('%s_%s_channel_group_maps.mat', dyadName, taskName));
-
-    save(outName, ...
-        'CSmap', 'Relmap', 'Pmap', 'Neffmap', ...
-        'groupLabels1', 'groupLabels2', ...
-        'groupChannelLabels1', 'groupChannelLabels2', ...
-        'groupCounts1', 'groupCounts2', ...
-        'G1', 'G2');
-
-end
-
-% make_table_page was removed from this figures-only version.
-
-function Mfull = map_to_full_group_matrix(M, labels1, labels2, GroupNames)
-
-    % Expand a possibly smaller group-pair map into the full 5 x 5
-    % GroupNames order. This is needed when one participant is missing
-    % one or more channel groups.
-    nG = numel(GroupNames);
-    Mfull = nan(nG,nG);
-
-    labels1 = cellstr(string(labels1));
-    labels2 = cellstr(string(labels2));
-
-    for r = 1:numel(labels1)
-        rr = find(strcmp(GroupNames, labels1{r}), 1);
-        if isempty(rr)
-            continue;
-        end
-
-        for c = 1:numel(labels2)
-            cc = find(strcmp(GroupNames, labels2{c}), 1);
-            if isempty(cc)
-                continue;
-            end
-
-            if r <= size(M,1) && c <= size(M,2)
-                Mfull(rr,cc) = M(r,c);
-            end
-        end
-    end
-
-end
-
-function [MeanCS, MeanAbsCS, FracPositive, FracReliable, NMaps] = average_maps_from_store(MapStore, GroupNames, taskFilter)
-
-    nG = numel(GroupNames);
-    nMaps = numel(MapStore);
-
-    CSstack = nan(nG,nG,nMaps);
-    Relstack = nan(nG,nG,nMaps);
-    used = false(nMaps,1);
-
-    for m = 1:nMaps
-        % Only average maps from the same task/context.
-        if ~strcmp(MapStore(m).Task, taskFilter)
-            continue;
-        end
-
-        used(m) = true;
-        CSstack(:,:,m) = map_to_full_group_matrix(MapStore(m).CSmap, ...
-            MapStore(m).groupLabels1, MapStore(m).groupLabels2, GroupNames);
-        Relstack(:,:,m) = map_to_full_group_matrix(double(MapStore(m).Relmap), ...
-            MapStore(m).groupLabels1, MapStore(m).groupLabels2, GroupNames);
-    end
-
-    CSstack = CSstack(:,:,used);
-    Relstack = Relstack(:,:,used);
-
-    MeanCS = mean(CSstack, 3, 'omitnan');
-    MeanAbsCS = mean(abs(CSstack), 3, 'omitnan');
-    NMaps = sum(isfinite(CSstack), 3);
-    FracPositive = sum(CSstack > 0, 3) ./ max(1, NMaps);
-    FracPositive(NMaps == 0) = NaN;
-    FracReliable = sum(Relstack == 1, 3) ./ max(1, NMaps);
-    FracReliable(NMaps == 0) = NaN;
-
-end
-
-
-function T = map_to_table(MeanCS, MeanAbsCS, FracPositive, FracReliable, NMaps, GroupNames, subjectName, taskName)
-
-    nG = numel(GroupNames);
-    nRows = nG*nG;
-
-    Feature1 = cell(nRows,1);
-    Feature2 = cell(nRows,1);
-    meanVals = nan(nRows,1);
-    meanAbsVals = nan(nRows,1);
-    fracPosVals = nan(nRows,1);
-    fracVals = nan(nRows,1);
-    nVals = nan(nRows,1);
-
-    row = 0;
-    for r = 1:nG
-        for c = 1:nG
-            row = row + 1;
-            Feature1{row} = GroupNames{r};
-            Feature2{row} = GroupNames{c};
-            meanVals(row) = MeanCS(r,c);
-            meanAbsVals(row) = MeanAbsCS(r,c);
-            fracPosVals(row) = FracPositive(r,c);
-            fracVals(row) = FracReliable(r,c);
-            nVals(row) = NMaps(r,c);
-        end
-    end
-
-    T = table();
-    T.Subject = repmat({subjectName}, nRows, 1);
-    T.Task = repmat({taskName}, nRows, 1);
-    T.Feature1 = Feature1;
-    T.Feature2 = Feature2;
-    T.Mean_CS = meanVals;
-    T.MeanAbs_CS = meanAbsVals;
-    T.Frac_Positive = fracPosVals;
-    T.Frac_Reliable = fracVals;
-    T.Num_Maps = nVals;
-
-end
-
-function plot_four_metric_networks(MeanCS,MeanAbsCS,FracPositive,FracReliable,GroupNames,plotTitle)
-% Network replacement for the former four CS heatmaps.
-% No color intensity or colorbar is used. Thickness is the metric magnitude.
-tl=tiledlayout(1,4,'TileSpacing','compact','Padding','compact');
-title(tl,plotTitle,'Interpreter','none','FontWeight','bold','FontSize',18);
-ax=nexttile; plot_cs_network_matrix(ax,MeanCS,GroupNames,1.0,'Mean CS (signed)',false,'value');
-ax=nexttile; plot_cs_network_matrix(ax,MeanAbsCS,GroupNames,1.0,'Mean |CS| (magnitude)',true,'value');
-ax=nexttile; plot_cs_network_matrix(ax,FracPositive,GroupNames,1.0,'Fraction positive CS',true,'percent');
-ax=nexttile; plot_cs_network_matrix(ax,FracReliable,GroupNames,1.0,'Reliability fraction R',true,'percent');
-% Match the Main-network style: one compact vertical thickness key at the right.
-add_vertical_thickness_key(ax,[0 .25 .50 .75 1.00],1.0,'value',[1.28 .82]);
-end
-
-function plot_cs_network_matrix(ax,M,GroupNames,maxScale,plotTitle,forcePositive,textMode)
-% Generic undirected network for a symmetric CS/summary matrix.
-% Positive edges are black; negative edges are red. No intensity encoding.
-% Fractions are printed as percentages so they cannot be mistaken for CS=1.
-if nargin<6,forcePositive=false;end
-if nargin<7||isempty(textMode),textMode='value';end
-figAncestor=ancestor(ax,'figure');
-if ~isempty(figAncestor) && isappdata(figAncestor,'KM_IndividualNetworkPages') && getappdata(figAncestor,'KM_IndividualNetworkPages')
-    edgeValueFS=12;   % half of the 24-pt value font on Supplement pp.12-end
-else
-    edgeValueFS=24;
-end
-n=numel(GroupNames);
-th=linspace(pi/2,pi/2+2*pi,n+1);th(end)=[];xy=[cos(th(:)) sin(th(:))];
-hold(ax,'on');axis(ax,'equal');axis(ax,'off');
-for i=1:n-1
- for j=i+1:n
-  if i>size(M,1)||j>size(M,2),continue;end
-  v=M(i,j);if ~isfinite(v),continue;end
-  mag=min(abs(v),maxScale);lw=.20+7.80*(mag/maxScale);
-  if ~forcePositive && v<0,col=[.88 .08 .08];else,col=[0 0 0];end
-  plot(ax,xy([i j],1),xy([i j],2),'-','Color',col,'LineWidth',lw);
-  mid=mean(xy([i j],:),1);
-  if abs(xy(i,1)-xy(j,1))<.15
-      mid(2)=mid(2)+.22;
-  elseif abs(xy(i,2)-xy(j,2))<.15
-      mid(1)=mid(1)+.28;
-  end
-  if strcmpi(textMode,'percent')
-      edgeLabel=sprintf('%.0f%%',100*v);
-  else
-      edgeLabel=sprintf('%.2f',v);
-  end
-  text(ax,mid(1),mid(2),edgeLabel,'FontSize',edgeValueFS,'FontWeight','bold', ...
-      'HorizontalAlignment','center','BackgroundColor','w','Margin',0.5);
- end
-end
-scatter(ax,xy(:,1),xy(:,2),70,'filled','MarkerFaceColor',[0.95 0.05 0.50],'MarkerEdgeColor','k','Tag','KMNetworkNode');
-for i=1:n
- text(ax,1.18*xy(i,1),1.18*xy(i,2),short_one(GroupNames{i}), ...
-  'HorizontalAlignment','center','FontWeight','bold','FontSize',24);
-end
-title(ax,plotTitle,'Interpreter','none','FontSize',20,'FontWeight','bold');xlim(ax,[-1.55 1.55]);ylim(ax,[-1.60 1.60]);
-end
-
-function add_vertical_thickness_key(ax,vals,maxVal,labelText,anchor)
-% Compact vertical stack of line-thickness samples.
-x0=anchor(1); y0=anchor(2); yl=ylim(ax); xl=xlim(ax); yr=yl(2)-yl(1); xr=xl(2)-xl(1);
-dy=.095*yr; seg=.10*xr;
-text(ax,x0,y0+.08*yr,labelText,'FontSize',24,'FontWeight','bold','HorizontalAlignment','center');
-for ii=1:numel(vals)
- v=vals(ii); lw=.25+3.75*min(abs(v)/maxVal,1); yy=y0-(ii-1)*dy;
- plot(ax,[x0-seg/2 x0+seg/2],[yy yy],'-k','LineWidth',lw);
- text(ax,x0+seg*.65,yy,sprintf('%g',v),'FontSize',16,'FontWeight','bold','HorizontalAlignment','left','VerticalAlignment','middle');
-end
-end
-
-function add_axes_thickness_key(ax,vals,maxScale,keyLabel,origin)
-% Compact in-axis line-thickness scale. maxScale corresponds to maximum line width.
-if nargin<5,origin=[-1.25 1.30];end
-x0=origin(1);y0=origin(2);dx=.34;
-text(ax,x0-.10,y0,keyLabel,'FontSize',18,'FontWeight','bold','HorizontalAlignment','right');
-for k=1:numel(vals)
- lw=.20+3.80*(min(abs(vals(k)),maxScale)/maxScale);
- xa=x0+(k-1)*dx;
- plot(ax,[xa xa+.18],[y0 y0],'-','Color','k','LineWidth',lw,'Clipping','off');
- text(ax,xa+.22,y0,sprintf('%.2g',vals(k)),'FontSize',16,'FontWeight','bold','HorizontalAlignment','left','VerticalAlignment','middle','Clipping','off');
-end
-end
-
-function add_network_thickness_key(figHandle,vals,maxScale,keyLabel)
-% Figure-level thickness legend, used for Supplement multi-panel pages.
-if isempty(figHandle)||~isgraphics(figHandle),return;end
-ax=axes(figHandle,'Position',[.30 .012 .40 .035],'Visible','off');hold(ax,'on');xlim(ax,[0 1]);ylim(ax,[0 1]);
-text(ax,-.03,.62,[keyLabel ' thickness:'],'FontWeight','bold','HorizontalAlignment','right','FontSize',20);
-for k=1:numel(vals)
- x=(k-1)/(max(1,numel(vals)-1));lw=.20+7.80*(min(abs(vals(k)),maxScale)/maxScale);
- plot(ax,[x x+.09],[.62 .62],'-','Color','k','LineWidth',lw,'Clipping','off');
- text(ax,x+.045,.12,sprintf('%.2g',vals(k)),'HorizontalAlignment','center','FontSize',18);
-end
-end
-
-function plot_four_metric_heatmaps(MeanCS, MeanAbsCS, FracPositive, FracReliable, NMaps, GroupNames, plotTitle, CLimCS)
-
-    tl = tiledlayout(1,4,'TileSpacing','none','Padding','compact');
-    title(tl, plotTitle, 'Interpreter','none', 'FontWeight','bold');
-
-    nexttile;
-    plot_metric_heatmap(MeanCS, NMaps, GroupNames, ...
-        'Mean CS (signed)', CLimCS, 'value');
-
-    nexttile;
-    plot_metric_heatmap(MeanAbsCS, NMaps, GroupNames, ...
-        'Mean |CS| (magnitude)', [0 max(abs(CLimCS))], 'value');
-
-    nexttile;
-    plot_metric_heatmap(FracPositive, NMaps, GroupNames, ...
-        'Fraction positive CS', [0 1], 'percent');
-
-    nexttile;
-    plot_metric_heatmap(FracReliable, NMaps, GroupNames, ...
-        'Reliability fraction R', [0 1], 'percent');
-
-end
-
-function plot_metric_heatmap(M, NMaps, GroupNames, plotTitle, climVals, textMode)
-
-    imagesc(M);
-    colorbar;
-    clim(climVals);
-    axis square;
-
-    xticks(1:numel(GroupNames));
-    xticklabels(short_group_names(GroupNames));
-    xtickangle(35);
-    yticks(1:numel(GroupNames));
-    yticklabels(short_group_names(GroupNames));
-
-    xlabel('Feature / group 2');
-    ylabel('Feature / group 1');
-    title(plotTitle, 'Interpreter','none');
-
-    for r = 1:numel(GroupNames)
-        for c = 1:numel(GroupNames)
-            if isfinite(M(r,c))
-                if strcmpi(textMode, 'percent')
-                    txt = sprintf('%.0f%%', 100*M(r,c));
-                else
-                    txt = sprintf('%.2f', M(r,c));
-                end
-                text(c,r,txt, ...
-                    'HorizontalAlignment','center', ...
-                    'VerticalAlignment','middle', ...
-                    'FontWeight','bold', ...
-                    'FontSize',20, ...
-                    'Color','k');
-            end
-        end
-    end
-
-end
-
-
-function R = select_unique_eeg_result_rows(Results,EEGGroupNames)
-% Return exactly one row per available undirected EEG-group connection.
-% Results stores symmetric matrix entries, so Feature1_Index < Feature2_Index
-% is essential for distribution counts and any row-level EEG-edge summaries.
-R=Results([],:);
-if isempty(Results),return;end
-f1=cellstr(string(Results.Feature1)); f2=cellstr(string(Results.Feature2));
-isEEG=ismember(f1,EEGGroupNames) & ismember(f2,EEGGroupNames);
-keep=isEEG & Results.Feature1_Index < Results.Feature2_Index & isfinite(Results.CS);
-R=Results(keep,:);
-end
-
-function A = audit_unique_eeg_pair_table(P,tasks,G)
-% One row per participant-context x task, documenting how many unique
-% unique undirected EEG edges are actually available.  Duplicate rows are a
-% hard error because they would invalidate row-count diagnostics.
-A=table(); if isempty(P),return;end
-canon=canonical_functional_pairs(G); canonNames=strcat(canon(:,1),{'--'},canon(:,2));
-if any(~ismember(P.Pair,canonNames))
- error('QC failure: FunctionalPairSubject contains a non-canonical EEG pair.');
-end
-keys=strcat(P.Subject,{'|'},P.Task,{'|'},P.Pair);
-if numel(unique(keys))~=numel(keys)
- error('QC failure: duplicate Subject-Task-Pair rows remain in FunctionalPairSubject.');
-end
-subs=unique(P.Subject,'stable');
-for s=1:numel(subs)
- for t=1:numel(tasks)
-  Q=P(strcmp(P.Subject,subs{s})&strcmp(P.Task,tasks{t}),:);
-  if isempty(Q),continue;end
-  n=numel(unique(Q.Pair));
-  nExpected=nchoosek(numel(G),2);
-  A=[A;table(Q.Dyad(1),Q.Participant(1),Q.Subject(1),{tasks{t}},n,n==nExpected, ...
-    'VariableNames',{'Dyad','Participant','Subject','Task','NUniqueEEGEdges','HasAllEdges'})]; %#ok<AGROW>
- end
-end
-if any(A.NUniqueEEGEdges>nchoosek(numel(G),2))
- error('QC failure: too many unique EEG edges detected for the configured network.');
-end
-end
-
-function Stats = compute_cs_distribution_stats(Results,EEGGroupNames)
-
-    % Build distribution summary rows for all CS and for reliable-only CS,
-    % both pooled across all tasks and separately for each task.
-    Stats = table();
-
-    if isempty(Results) || ~ismember('CS', Results.Properties.VariableNames)
-        return;
-    end
-
-    % IMPORTANT: Results contains symmetric map entries.  Distributional
-    % figures/statistics must use the UNIQUE UNDIRECTED EEG connections only.
-    R = select_unique_eeg_result_rows(Results,EEGGroupNames);
-
-    % R is a filtered subset of Results, so every logical mask in this function
-    assert(height(R) == numel(R.CS), 'Internal QC error: filtered EEG table has inconsistent column lengths.');
-    tasks = unique(R.Task, 'stable');
-
-    Stats = append_cs_stats_row(Stats, R.CS, R.Reliable, 'ALL_TASKS', 'All_CS');
-    Stats = append_cs_stats_row(Stats, R.CS(R.Reliable), true(sum(R.Reliable),1), 'ALL_TASKS', 'Reliable_CS');
-
-    for i = 1:numel(tasks)
-        taskName = tasks{i};
-        idx = strcmp(R.Task, taskName);
-        Stats = append_cs_stats_row(Stats, R.CS(idx), R.Reliable(idx), taskName, 'All_CS');
-        Stats = append_cs_stats_row(Stats, R.CS(idx & R.Reliable), true(sum(idx & R.Reliable),1), taskName, 'Reliable_CS');
-    end
-
-end
-
-function Stats = append_cs_stats_row(Stats, csVals, reliableVals, taskName, subsetName)
-
-    csVals = csVals(:);
-    csVals = csVals(isfinite(csVals));
-
-    row = table();
-    row.Task = {taskName};
-    row.Subset = {subsetName};
-    row.N = numel(csVals);
-
-    if isempty(csVals)
-        row.Min_CS = NaN;
-        row.Q05_CS = NaN;
-        row.Q25_CS = NaN;
-        row.Median_CS = NaN;
-        row.Q75_CS = NaN;
-        row.Q95_CS = NaN;
-        row.Max_CS = NaN;
-        row.Mean_CS = NaN;
-        row.Std_CS = NaN;
-        row.MeanAbs_CS = NaN;
-        row.MedianAbs_CS = NaN;
-        row.Q95Abs_CS = NaN;
-        row.Frac_Positive = NaN;
-        row.Frac_Reliable = NaN;
-    else
-        qs = local_percentile(csVals, [5 25 50 75 95]);
-        absQs = local_percentile(abs(csVals), [50 95]);
-        row.Min_CS = min(csVals);
-        row.Q05_CS = qs(1);
-        row.Q25_CS = qs(2);
-        row.Median_CS = qs(3);
-        row.Q75_CS = qs(4);
-        row.Q95_CS = qs(5);
-        row.Max_CS = max(csVals);
-        row.Mean_CS = mean(csVals,'omitnan');
-        row.Std_CS = std(csVals,'omitnan');
-        row.MeanAbs_CS = mean(abs(csVals),'omitnan');
-        row.MedianAbs_CS = absQs(1);
-        row.Q95Abs_CS = absQs(2);
-        row.Frac_Positive = mean(csVals > 0,'omitnan');
-
-        if nargin >= 3 && ~isempty(reliableVals)
-            reliableVals = reliableVals(:);
-            reliableVals = reliableVals(isfinite(reliableVals));
-            if isempty(reliableVals)
-                row.Frac_Reliable = NaN;
-            else
-                row.Frac_Reliable = mean(logical(reliableVals));
-            end
-        else
-            row.Frac_Reliable = NaN;
-        end
-    end
-
-    if isempty(Stats)
-        Stats = row;
-    else
-        Stats = [Stats; row]; %#ok<AGROW>
-    end
-
-end
-
-function [xr, yr] = paired_rank_transform(x, y)
-
-    % Rank-transform paired vectors for Spearman correlation.
-    % Ties receive average ranks. NaNs are removed pairwise before ranking.
-    x = x(:);
-    y = y(:);
-    ok = isfinite(x) & isfinite(y);
-    x = x(ok);
-    y = y(ok);
-    xr = local_tied_rank(x);
-    yr = local_tied_rank(y);
-
-end
-
-function rho = local_spearman_corr(x, y)
-
-    [xr, yr] = paired_rank_transform(x, y);
-    if numel(xr) < 3 || std(xr) == 0 || std(yr) == 0
-        rho = NaN;
-        return;
-    end
-    C = corrcoef(xr, yr);
-    rho = C(1,2);
-
-end
-
-function r = local_tied_rank(x)
-
-    % Toolbox-free tied rank implementation.
-    x = x(:);
-    [xs, order] = sort(x);
-    n = numel(x);
-    rSorted = nan(n,1);
-    i = 1;
-    while i <= n
-        j = i;
-        while j < n && xs(j+1) == xs(i)
-            j = j + 1;
-        end
-        rSorted(i:j) = (i + j) / 2;
-        i = j + 1;
-    end
-    r = nan(n,1);
-    r(order) = rSorted;
-
-end
-
-function q = local_percentile(x, pct)
-
-    x = sort(x(isfinite(x)));
-    q = nan(size(pct));
-    if isempty(x)
-        return;
-    end
-
-    N = numel(x);
-    for i = 1:numel(pct)
-        pos = 1 + (N-1) * pct(i)/100;
-        lo = floor(pos);
-        hi = ceil(pos);
-        if lo == hi
-            q(i) = x(lo);
-        else
-            q(i) = x(lo) + (pos-lo) * (x(hi)-x(lo));
-        end
-    end
-
-end
-
-function plot_cs_distribution_overview(Results, EEGGroupNames, Strength)
-
-    R = select_unique_eeg_result_rows(Results,EEGGroupNames);
-    csAll = R.CS;
-    csAll = csAll(isfinite(csAll));
-    csRel = R.CS(R.Reliable & isfinite(R.CS));
-
-    tl = tiledlayout(2,2,'TileSpacing','compact','Padding','compact');
-    title(tl, sprintf('Unique undirected EEG-edge CS distribution, Strength = %d', Strength), 'FontWeight','bold');
-
-    nexttile; hold on; box on;
-    histogram(csAll, 30); xlim([-1 1]);
-    xline(0,'k--','LineWidth',1.2);
-    xlabel('CS'); ylabel('Count');
-    title(sprintf('Unique EEG connections only, N = %d', numel(csAll)));
-    grid on;
-
-    nexttile; hold on; box on;
-    histogram(abs(csAll), 30); xlim([0 1]);
-    xlabel('|CS|'); ylabel('Count');
-    title(sprintf('Magnitude |CS|, median = %.3f', median(abs(csAll),'omitnan')));
-    grid on;
-
-    nexttile; hold on; box on;
-    histogram(csRel, 30); xlim([-1 1]);
-    xline(0,'k--','LineWidth',1.2);
-    xlabel('Reliable CS'); ylabel('Count');
-    title(sprintf('Reliable-only CS, N = %d', numel(csRel)));
-    grid on;
-
-    nexttile; hold on; box on;
-    plot_task_strip(R, false);
-    title('CS distribution by task');
-
-end
-
-function plot_cs_distribution_by_task(Results, taskList, EEGGroupNames, Strength)
-
-    R = select_unique_eeg_result_rows(Results,EEGGroupNames);
-
-    nT = numel(taskList);
-    nRows = 2;
-    nCols = max(3, ceil(nT/nRows));
-
-    tl = tiledlayout(nRows,nCols,'TileSpacing','compact','Padding','compact');
-    title(tl, sprintf('Unique undirected EEG-edge CS histograms by task, Strength = %d', Strength), 'FontWeight','bold');
-
-    for i = 1:nT
-        taskName = taskList{i};
-        idx = strcmp(R.Task, taskName) & isfinite(R.CS);
-        cs = R.CS(idx);
-        rel = R.Reliable(idx);
-
-        nexttile; hold on; box on;
-        histogram(cs, 20);
-        xline(0,'k--','LineWidth',1.1);
-        xlim([-1 1]); % show full signed CS distribution, including positive values above 0.5
-        xlabel('CS'); ylabel('Count');
-        title(sprintf('%s: N=%d, rel=%d', task_display_label(taskName), numel(cs), sum(rel)));
-        grid on;
-    end
-
-    % Fill any unused tiles with a compact reliable-only strip plot.
-    if nT < nRows*nCols
-        nexttile; hold on; box on;
-        plot_task_strip(R, true);
-        title('Reliable CS by task');
-    end
-
-end
-
-function plot_task_strip(Results, reliableOnly)
-
-    tasks = unique(Results.Task, 'stable');
-    hold on;
-
-    for i = 1:numel(tasks)
-        idx = strcmp(Results.Task, tasks{i}) & isfinite(Results.CS);
-        if reliableOnly
-            idx = idx & Results.Reliable;
-        end
-
-        y = Results.CS(idx);
-        if isempty(y)
-            continue;
-        end
-
-        % Deterministic small jitter without using random numbers.
-        jitter = linspace(-0.18,0.18,numel(y))';
-        if numel(y) == 1
-            jitter = 0;
-        end
-        x = i + jitter;
-        plot(x, y, '.', 'MarkerSize', 12);
-
-        medVal = median(y,'omitnan');
-        q = local_percentile(y, [25 75]);
-        plot([i-0.25 i+0.25], [medVal medVal], 'k-', 'LineWidth', 2);
-        plot([i i], [q(1) q(2)], 'k-', 'LineWidth', 1.5);
-    end
-
-    xlim([0.5 numel(tasks)+0.5]);
-    ylim([-1 1]); % Full Spearman range: do not clip task-wise CS observations.
-    yticks(-1:0.25:1);
-    xticks(1:numel(tasks));
-    xticklabels(task_display_labels(tasks));
-    yline(0,'k--','LineWidth',1.1);
-    xlabel('Condition');
-    ylabel('CS');
-    grid on;
-
-end
-
-
-
-function [LagRows, BestCSmap, BestLagmap, Relmap, BestAbsCSmap] = ...
-    compute_lagged_music_cs_subject(G, groupLabels, subjectName, dyadName, taskName, participantName, ...
-    AmplFeatureNames, TargetFeatureNames, LagRange, UseDeltaDiffForCS, ...
-    PLOT, NSurr, NBoot, Alpha, MinNeff, Strength, MinLaggedN, CorrelationMethod, ...
-    UseBlockBootstrapLagSignificance, BlockBootstrapPerms, BlockBootstrapSize, PearsonWhitenAROrder)
-
-    %#ok<INUSD> PLOT, NSurr, NBoot, Alpha, MinNeff, Strength are kept in the
-    % signature for compatibility with older calls, but the lagged music-CS
-    % reliability is now Piotr-style block-bootstrap significance.
-
-    nG = size(G,1);
-    BestCSmap = nan(nG,nG);
-    BestLagmap = nan(nG,nG);
-    Relmap = false(nG,nG);
-    BestAbsCSmap = nan(nG,nG);
-    LagRows = table();
-
-    labels = cellstr(string(groupLabels));
-    musicIdx = find(ismember(labels, AmplFeatureNames));
-    targetIdx = find(ismember(labels, TargetFeatureNames));
-
-    if isempty(musicIdx) || isempty(targetIdx)
-        return;
-    end
-
-    for ti = 1:numel(targetIdx)
-        gTarget = targetIdx(ti);
-        for mi = 1:numel(musicIdx)
-            gMusic = musicIdx(mi);
-
-            if gTarget == gMusic
-                continue;
-            end
-
-            target = G(gTarget,:)';
-            music  = G(gMusic,:)';
-
-            % 1) Spearman lagged CS on raw delta(t), unless the user explicitly
-            % is raw delta, so UseDeltaDiffForCS=false at the top of the file.
-            [bestCS, bestLag, bestN, allLagCS] = ...
-                find_best_lagged_cs(target, music, LagRange, UseDeltaDiffForCS, MinLaggedN, CorrelationMethod);
-
-            if ~isfinite(bestCS)
-                continue;
-            end
-
-            [xBest, yBest] = align_target_music_at_lag(target, music, bestLag, UseDeltaDiffForCS);
-            ok = isfinite(xBest) & isfinite(yBest);
-            xBest = xBest(ok);
-            yBest = yBest(ok);
-
-            % 2) Moving block bootstrap significance for the selected best lag.
-            % This preserves short-range autocorrelation within resampled blocks.
-            p_block = NaN;
-            block_size_used = NaN;
-            reliable = false;
-            if UseBlockBootstrapLagSignificance && numel(xBest) >= MinLaggedN && std(xBest) > 0 && std(yBest) > 0
-                [p_block, block_size_used] = block_bootstrap_pval_pair( ...
-                    xBest, yBest, CorrelationMethod, BlockBootstrapPerms, BlockBootstrapSize);
-                reliable = isfinite(p_block) && p_block < Alpha;
-            end
-
-            % 3) AR(1)-prewhitened Pearson robustness check at the same best lag.
-            pearson_ar1 = NaN;
-            pearson_ar1_p = NaN;
-            pearson_ar1_N = NaN;
-            if numel(xBest) >= max(MinLaggedN, PearsonWhitenAROrder+5) && std(xBest) > 0 && std(yBest) > 0
-                [pearson_ar1, pearson_ar1_p, pearson_ar1_N] = ...
-                    ar_prewhitened_pearson_pair(xBest, yBest, PearsonWhitenAROrder);
-            end
-
-            BestCSmap(gTarget,gMusic) = bestCS;
-            BestCSmap(gMusic,gTarget) = bestCS;
-            BestAbsCSmap(gTarget,gMusic) = abs(bestCS);
-            BestAbsCSmap(gMusic,gTarget) = abs(bestCS);
-            BestLagmap(gTarget,gMusic) = bestLag;
-            BestLagmap(gMusic,gTarget) = -bestLag;
-            Relmap(gTarget,gMusic) = reliable;
-            Relmap(gMusic,gTarget) = reliable;
-
-            NewRow = table();
-            NewRow.Dyad = {dyadName};
-            NewRow.Task = {taskName};
-            NewRow.Participant = {participantName};
-            NewRow.Subject = {subjectName};
-            NewRow.TargetFeature = labels(gTarget);
-            NewRow.MusicFeature = labels(gMusic);
-            NewRow.TargetIndex = gTarget;
-            NewRow.MusicIndex = gMusic;
-            NewRow.BestLag_TargetMinusMusic = bestLag;
-            NewRow.BestLagMeaning = {lag_meaning(bestLag)};
-            NewRow.BestLaggedCS = bestCS;
-            NewRow.BestLaggedAbsCS = abs(bestCS);
-            NewRow.N = bestN;
-            NewRow.Reliable = reliable;
-            NewRow.p_block_bootstrap = p_block;
-            NewRow.BlockSizeUsed = block_size_used;
-            NewRow.Pearson_AR1_Whitened = pearson_ar1;
-            NewRow.Pearson_AR1_p = pearson_ar1_p;
-            NewRow.Pearson_AR1_N = pearson_ar1_N;
-            NewRow.Neff_int = NaN;
-            NewRow.p_eff_int = NaN;
-            NewRow.p_circshift = NaN;
-            NewRow.p_phase = NaN;
-            NewRow.CI_low = NaN;
-            NewRow.CI_high = NaN;
-            NewRow.LagRange = {mat2str(LagRange)};
-            NewRow.AllLagCS = {mat2str(allLagCS,4)};
-            % Explicit pre-specified lag values. Keep these as numeric columns
-            % so they can be averaged across participants without parsing text.
-            [NewRow.CS_LagMinus2, NewRow.N_LagMinus2] = fixed_lag_value(allLagCS, LagRange, -2, target, music, UseDeltaDiffForCS);
-            [NewRow.CS_LagMinus1, NewRow.N_LagMinus1] = fixed_lag_value(allLagCS, LagRange, -1, target, music, UseDeltaDiffForCS);
-            [NewRow.CS_Lag0,      NewRow.N_Lag0]      = fixed_lag_value(allLagCS, LagRange,  0, target, music, UseDeltaDiffForCS);
-            [NewRow.CS_LagPlus1,  NewRow.N_LagPlus1]  = fixed_lag_value(allLagCS, LagRange,  1, target, music, UseDeltaDiffForCS);
-            [NewRow.CS_LagPlus2,  NewRow.N_LagPlus2]  = fixed_lag_value(allLagCS, LagRange,  2, target, music, UseDeltaDiffForCS);
-            NewRow.CorrelationMethod = {CorrelationMethod};
-            NewRow.LagSignificanceMethod = {'moving_block_bootstrap'};
-            NewRow.RobustnessMethod = {sprintf('Pearson_AR%d_prewhitened', PearsonWhitenAROrder)};
-
-            if isempty(LagRows)
-                LagRows = NewRow;
-            else
-                LagRows = [LagRows; NewRow]; %#ok<AGROW>
-            end
-        end
-    end
-end
-
-function [bestCS, bestLag, bestN, allLagCS] = ...
-    find_best_lagged_cs(target, music, LagRange, UseDeltaDiffForCS, MinLaggedN, CorrelationMethod)
-
-    allLagCS = nan(size(LagRange));
-    allLagN = zeros(size(LagRange));
-
-    for i = 1:numel(LagRange)
-        lag = LagRange(i);
-        [x, y] = align_target_music_at_lag(target, music, lag, UseDeltaDiffForCS);
-        ok = isfinite(x) & isfinite(y);
-        x = x(ok);
-        y = y(ok);
-        allLagN(i) = numel(x);
-
-        if numel(x) >= MinLaggedN && std(x) > 0 && std(y) > 0
-            if strcmpi(CorrelationMethod, 'Spearman')
-                allLagCS(i) = local_spearman_corr(x,y);
-            else
-                C = corrcoef(x,y);
-                allLagCS(i) = C(1,2);
-            end
-        end
-    end
-
-    if all(~isfinite(allLagCS))
-        bestCS = NaN;
-        bestLag = NaN;
-        bestN = NaN;
-        return;
-    end
-
-    [~, idx] = max(abs(allLagCS));
-    bestCS = allLagCS(idx);
-    bestLag = LagRange(idx);
-    bestN = allLagN(idx);
-end
-
-function [targetLagged, musicAligned] = align_target_music_at_lag(target, music, lag, UseDeltaDiffForCS)
-
-    target = target(:);
-    music = music(:);
-
-    % Do NOT remove NaNs jointly here, because compressing missing samples
-    % would change the temporal spacing and can create artificial lag shifts.
-    if UseDeltaDiffForCS
-        target = diff(target);
-        music = diff(music);
-    end
-
-    N = min(numel(target), numel(music));
-    target = target(1:N);
-    music = music(1:N);
-
-    if lag > 0
-        % Positive lag: music comes first; target follows.
-        targetLagged = target(1+lag:end);
-        musicAligned = music(1:end-lag);
-    elseif lag < 0
-        % Negative lag: target comes first; music follows.
-        L = abs(lag);
-        targetLagged = target(1:end-L);
-        musicAligned = music(1+L:end);
-    else
-        targetLagged = target;
-        musicAligned = music;
-    end
-end
-
-function txt = lag_meaning(lag)
-    if lag > 0
-        txt = sprintf('target follows music by %d window(s)', lag);
-    elseif lag < 0
-        txt = sprintf('target leads Ampl by %d window(s)', abs(lag));
-    else
-        txt = 'zero lag';
-    end
-end
-
-
-function [p_val, b_size] = block_bootstrap_pval_pair(x, y, c_type, num_perms, b_size_opt)
-
-    x = x(:);
-    y = y(:);
-    valid_idx = isfinite(x) & isfinite(y);
-    x_c = x(valid_idx);
-    y_c = y(valid_idx);
-    N = numel(x_c);
-
-    if N < 10
-        p_val = NaN;
-        b_size = NaN;
-        return;
-    end
-
-    if isnumeric(b_size_opt)
-        b_size = round(b_size_opt);
-    elseif strcmpi(b_size_opt, 'auto')
-        lag_x = get_acf_cutoff_lag_local(x_c, c_type);
-        lag_y = get_acf_cutoff_lag_local(y_c, c_type);
-        b_size = 2 * max([lag_x, lag_y, 1]);
-    else
-        b_size = max(1, round(N^(1/3)));
-    end
-    b_size = max(1, min(b_size, floor(N/2)));
-
-    if strcmpi(c_type, 'Spearman')
-        r_obs = local_spearman_corr(x_c, y_c);
-    else
-        C = corrcoef(x_c, y_c);
-        r_obs = C(1,2);
-    end
-
-    if ~isfinite(r_obs)
-        p_val = NaN;
-        return;
-    end
-
-    num_overlapping_blocks = N - b_size + 1;
-    num_blocks_needed = ceil(N / b_size);
-    null_dist = nan(num_perms, 1);
-
-    % Fixed x, block-resampled y. This breaks cross-series alignment while
-    % preserving local autocorrelation structure of y within blocks.
-    for ib = 1:num_perms
-        start_idx = randi(num_overlapping_blocks, num_blocks_needed, 1);
-        y_star = zeros(num_blocks_needed * b_size, 1);
-
-        for k = 1:num_blocks_needed
-            idx = start_idx(k);
-            y_star((k-1)*b_size + 1 : k*b_size) = y_c(idx : idx+b_size-1);
-        end
-        y_star = y_star(1:N);
-
-        if strcmpi(c_type, 'Spearman')
-            null_dist(ib) = local_spearman_corr(x_c, y_star);
-        else
-            Cb = corrcoef(x_c, y_star);
-            null_dist(ib) = Cb(1,2);
-        end
-    end
-
-    null_dist = null_dist(isfinite(null_dist));
-    if isempty(null_dist)
-        p_val = NaN;
-    else
-        p_val = mean(abs(null_dist) >= abs(r_obs));
-        % Avoid exact zero p-values with finite bootstrap samples.
-        p_val = max(p_val, 1/(numel(null_dist)+1));
-    end
-end
-
-function lag = get_acf_cutoff_lag_local(series, c_type)
-
-    series = series(:);
-    series = series(isfinite(series));
-    N = numel(series);
-    if N < 10
-        lag = 1;
-        return;
-    end
-
-    if strcmpi(c_type, 'Spearman') || strcmpi(c_type, 'Kendall')
-        z = local_tied_rank(series);
-    else
-        z = series;
-    end
-
-    z = z - mean(z,'omitnan');
-    denom = sum(z.^2);
-    if denom <= 0 || ~isfinite(denom)
-        lag = 1;
-        return;
-    end
-
-    maxLag = min(N-2, max(5, floor(N/3)));
-    acf = nan(maxLag,1);
-    for L = 1:maxLag
-        acf(L) = sum(z(1:end-L).*z(1+L:end)) / denom;
-    end
-
-    conf_limit = 1.96 / sqrt(N);
-    first_insignificant = find(abs(acf) < conf_limit, 1, 'first');
-
-    if isempty(first_insignificant)
-        lag = max(1, floor(N/10));
-    else
-        lag = first_insignificant;
-    end
-end
-
-function [r, p, N_eff] = ar_prewhitened_pearson_pair(x, y, ar_order)
-
-    x = x(:);
-    y = y(:);
-    ok = isfinite(x) & isfinite(y);
-    x = x(ok);
-    y = y(ok);
-
-    if nargin < 3 || isempty(ar_order)
-        ar_order = 1;
-    end
-
-    if ar_order ~= 1
-        warning('This script currently implements toolbox-free AR(1) pre-whitening. Using AR(1).');
-        ar_order = 1;
-    end
-
-    N = numel(x);
-    if N < 8 || std(x)==0 || std(y)==0
-        r = NaN; p = NaN; N_eff = NaN; return;
-    end
-
-    % Estimate AR(1) separately for each series, then correlate innovations.
-    phi_x = estimate_ar1_phi(x);
-    phi_y = estimate_ar1_phi(y);
-
-    rx = x(2:end) - phi_x * x(1:end-1);
-    ry = y(2:end) - phi_y * y(1:end-1);
-
-    ok = isfinite(rx) & isfinite(ry);
-    rx = rx(ok);
-    ry = ry(ok);
-    N_eff = numel(rx);
-
-    if N_eff < 4 || std(rx)==0 || std(ry)==0
-        r = NaN; p = NaN; return;
-    end
-
-    C = corrcoef(rx, ry);
-    r = C(1,2);
-
-    % Parametric Pearson p-value using t statistic; tcdf is usually available
-    % in base/statistics installations. If unavailable, return NaN p-value.
-    try
-        tval = r * sqrt((N_eff - 2) / max(eps, 1 - r^2));
-        p = 2 * (1 - tcdf(abs(tval), N_eff - 2));
-    catch
-        p = NaN;
-    end
-end
-
-function phi = estimate_ar1_phi(x)
-
-    x = x(:);
-    x = x - mean(x,'omitnan');
-    x0 = x(1:end-1);
-    x1 = x(2:end);
-    denom = sum(x0.^2);
-    if denom <= 0 || ~isfinite(denom)
-        phi = 0;
-    else
-        phi = sum(x1 .* x0) / denom;
-    end
-
-    % Keep the AR coefficient stable.
-    phi = max(min(phi, 0.99), -0.99);
-end
-
-function [MeanBestCS, MeanBestAbsCS, FracReliable, MeanBestLag, NMaps] = ...
-    average_lagged_maps_from_store(LagMapStore, LagGroupNames, taskFilter)
-
-    nG = numel(LagGroupNames);
-    nMaps = numel(LagMapStore);
-
-    CSstack = nan(nG,nG,nMaps);
-    Absstack = nan(nG,nG,nMaps);
-    Relstack = nan(nG,nG,nMaps);
-    Lagstack = nan(nG,nG,nMaps);
-    used = false(nMaps,1);
-
-    for m = 1:nMaps
-        if ~strcmp(LagMapStore(m).Task, taskFilter)
-            continue;
-        end
-        used(m) = true;
-
-        CSstack(:,:,m) = map_to_full_group_matrix(LagMapStore(m).BestCSmap, ...
-            LagMapStore(m).groupLabels, LagMapStore(m).groupLabels, LagGroupNames);
-        Absstack(:,:,m) = map_to_full_group_matrix(LagMapStore(m).BestAbsCSmap, ...
-            LagMapStore(m).groupLabels, LagMapStore(m).groupLabels, LagGroupNames);
-        Relstack(:,:,m) = map_to_full_group_matrix(double(LagMapStore(m).Relmap), ...
-            LagMapStore(m).groupLabels, LagMapStore(m).groupLabels, LagGroupNames);
-        Lagstack(:,:,m) = map_to_full_group_matrix(LagMapStore(m).BestLagmap, ...
-            LagMapStore(m).groupLabels, LagMapStore(m).groupLabels, LagGroupNames);
-    end
-
-    CSstack = CSstack(:,:,used);
-    Absstack = Absstack(:,:,used);
-    Relstack = Relstack(:,:,used);
-    Lagstack = Lagstack(:,:,used);
-
-    MeanBestCS = mean(CSstack,3,'omitnan');
-    MeanBestAbsCS = mean(Absstack,3,'omitnan');
-    NMaps = sum(isfinite(CSstack),3);
-    FracReliable = sum(Relstack == 1,3) ./ max(1,NMaps);
-    FracReliable(NMaps == 0) = NaN;
-    MeanBestLag = mean(Lagstack,3,'omitnan');
-end
-
-function T = lagged_map_to_table(MeanCS, MeanAbsCS, FracReliable, MeanLag, NMaps, GroupNames, taskName)
-
-    nG = numel(GroupNames);
-    T = table();
-    row = 0;
-
-    for r = 1:nG
-        for c = 1:nG
-            if ~isfinite(MeanAbsCS(r,c))
-                continue;
-            end
-            row = row + 1;
-            T.Task{row,1} = taskName;
-            T.Feature1{row,1} = GroupNames{r};
-            T.Feature2{row,1} = GroupNames{c};
-            T.MeanBestCS(row,1) = MeanCS(r,c);
-            T.MeanBestAbsCS(row,1) = MeanAbsCS(r,c);
-            T.FracReliable(row,1) = FracReliable(r,c);
-            T.MeanBestLag(row,1) = MeanLag(r,c);
-            T.NumMaps(row,1) = NMaps(r,c);
-        end
-    end
-end
-
-function plot_lagged_music_summary_heatmaps(MeanCS, MeanAbsCS, FracReliable, MeanLag, NMaps, GroupNames, taskName, CLimCS, LagRange)
-
-    tl = tiledlayout(1,4,'TileSpacing','none','Padding','compact');
-    title(tl, sprintf('%s: lagged Ampl-to-brain/physiology raw-delta CS summary', taskName), ...
-        'Interpreter','none', 'FontWeight','bold');
-
-    nexttile;
-    plot_metric_heatmap(MeanCS, NMaps, GroupNames, ...
-        'Best lagged CS (signed)', CLimCS, 'value');
-
-    nexttile;
-    plot_metric_heatmap(MeanAbsCS, NMaps, GroupNames, ...
-        'Best lagged |CS|', [0 max(abs(CLimCS))], 'value');
-
-    nexttile;
-    plot_metric_heatmap(FracReliable, NMaps, GroupNames, ...
-        'Best-lag block-bootstrap reliability', [0 1], 'percent');
-
-    nexttile;
-    plot_metric_heatmap(MeanLag, NMaps, GroupNames, ...
-        sprintf('Best lag within restricted window [%d,%d]', min(LagRange), max(LagRange)), [min(LagRange) max(LagRange)], 'value');
-end
-
-function plot_lagged_network_from_matrix(CSmap, Relmap, Lagmap, GroupNames, plotTitle, threshold, reliableOnly, reliabilityThreshold)
-
-    cla; hold on; axis equal off;
-    nG = numel(GroupNames);
-    theta = linspace(pi/2, pi/2 - 2*pi, nG+1);
-    theta(end) = [];
-    x = cos(theta);
-    y = sin(theta);
-
-    M = CSmap;
-    R = Relmap;
-    L = Lagmap;
-
-    % ------------------------------------------------------------------
-    % Directional lag-network drawing
-    % ------------------------------------------------------------------
-    % Lag convention used by the code:
-    %   lag > 0 : row/target feature follows column/music feature
-    %             therefore column/music leads row/target.
-    %   lag < 0 : row/target feature leads column/music feature.
-    %
-    % Arrow convention in this plot:
-    %   arrow points from leader --> follower.
-    %
-    % Link thickness is proportional to abs(CS).  A fixed global reference
-    % is used so that different pages are visually comparable, instead of
-    % rescaling each page independently.
-    % ------------------------------------------------------------------
-
-    edgeR = [];
-    edgeC = [];
-    edgeW = [];
-    edgeCS = [];
-    edgeLag = [];
-    edgeSrc = [];
-    edgeDst = [];
-
-    for r = 1:nG
-        for c = r+1:nG
-
-            % For a pair r--c, use the stronger available lagged CS entry.
-            vals = [M(r,c), M(c,r)];
-            rels = [R(r,c), R(c,r)];
-
-            % Convert the second direction to the same r/c pair convention.
-            % If L(c,r) is positive, r leads c; therefore for the r,c pair
-            % its equivalent lag is -L(c,r).
-            lags = [L(r,c), -L(c,r)];
-
-            if all(~isfinite(vals))
-                continue;
-            end
-
-            [~, idx] = max(abs(vals));
-            csVal = vals(idx);
-            relVal = rels(idx);
-            lagVal = lags(idx);
-
-            if ~isfinite(csVal) || abs(csVal) < threshold
-                continue;
-            end
-            if reliableOnly
-                if ~isfinite(relVal) || relVal < reliabilityThreshold
-                    continue;
-                end
-            end
-
-            % Direction based on lag sign.
-            % lag > 0: c leads r.  lag < 0: r leads c.
-            if isfinite(lagVal) && lagVal > 0
-                src = c;
-                dst = r;
-            elseif isfinite(lagVal) && lagVal < 0
-                src = r;
-                dst = c;
-            else
-                src = r;
-                dst = c;   % zero-lag: draw a line without arrow head
-            end
-
-            edgeR(end+1) = r; %#ok<AGROW>
-            edgeC(end+1) = c; %#ok<AGROW>
-            edgeW(end+1) = abs(csVal); %#ok<AGROW>
-            edgeCS(end+1) = csVal; %#ok<AGROW>
-            edgeLag(end+1) = lagVal; %#ok<AGROW>
-            edgeSrc(end+1) = src; %#ok<AGROW>
-            edgeDst(end+1) = dst; %#ok<AGROW>
-        end
-    end
-
-    % Draw directed arrows first, then nodes on top.
-    edgeColor = [0 0 0];
-    for e = 1:numel(edgeR)
-        src = edgeSrc(e);
-        dst = edgeDst(e);
-        lw = cs_to_linewidth(edgeW(e));
-
-        if isfinite(edgeLag(e)) && edgeLag(e) ~= 0
-            draw_sharp_network_arrow(x(src), y(src), x(dst), y(dst), lw, edgeColor);
-        else
-            draw_network_line_no_arrow(x(src), y(src), x(dst), y(dst), lw, edgeColor);
-        end
-
-        xm = mean([x(edgeR(e)), x(edgeC(e))]);
-        ym = mean([y(edgeR(e)), y(edgeC(e))]);
-        text(xm, ym, sprintf('|CS|=%.2f\nL=%g', edgeW(e), edgeLag(e)), ...
-            'HorizontalAlignment','center', 'VerticalAlignment','middle', ...
-            'FontSize',28, 'FontWeight','bold', 'BackgroundColor','w', ...
-            'Margin',1);
-    end
-
-    % Draw nodes.
-    plot(x, y, 'o', 'MarkerSize', 20, 'LineWidth', 1.7, ...
-        'MarkerFaceColor','auto', 'MarkerEdgeColor','k');
-    sn = short_group_names(GroupNames);
-    for i = 1:nG
-        text(1.18*x(i), 1.18*y(i), sn{i}, ...
-            'HorizontalAlignment','center', 'FontWeight','bold', 'FontSize',18);
-    end
-
-    if reliableOnly
-        title(sprintf('%s | directed by lag | |CS| >= %.2f, R >= %.2f', plotTitle, threshold, reliabilityThreshold), ...
-            'Interpreter','none', 'FontSize',20);
-    else
-        title(sprintf('%s | directed by lag | |CS| >= %.2f', plotTitle, threshold), ...
-            'Interpreter','none', 'FontSize',20);
-    end
-
-    text(0, -1.30, 'Sharp arrow: leader \rightarrow follower   |   Line width \propto |CS|', ...
-        'HorizontalAlignment','center', 'FontSize',20, 'FontWeight','bold');
-
-    xlim([-1.35 1.35]);
-    ylim([-1.35 1.35]);
-end
-
-function lw = cs_to_linewidth(absCS)
-    % Fixed global width scale for comparable network pages.
-    % |CS|=0.10 is visible but thin; |CS|=0.50 is very thick.
-    LWmin = 0.9;
-    LWmax = 9.0;
-    CSref = 0.50;
-    w = max(0, min(absCS / CSref, 1));
-    lw = LWmin + (LWmax - LWmin) * w;
-end
-
-function draw_sharp_network_arrow(x1, y1, x2, y2, lw, edgeColor)
-    % Draw a publication-style arrow with a sharp triangular head.
-    % This avoids MATLAB graph/quiver arrowheads that can look like pins.
-
-    dx = x2 - x1;
-    dy = y2 - y1;
-    d = hypot(dx, dy);
-    if d <= eps
-        return;
-    end
-
-    ux = dx / d;
-    uy = dy / d;
-    px = -uy;
-    py = ux;
-
-    nodeRadiusStart = 0.16;
-    nodeRadiusEnd   = 0.20;
-
-    sx = x1 + nodeRadiusStart * ux;
-    sy = y1 + nodeRadiusStart * uy;
-    tipx = x2 - nodeRadiusEnd * ux;
-    tipy = y2 - nodeRadiusEnd * uy;
-
-    headLen = min(0.12 + 0.010*lw, 0.22);
-    headWid = min(0.045 + 0.006*lw, 0.11);
-
-    basex = tipx - headLen * ux;
-    basey = tipy - headLen * uy;
-
-    % Line stops at the base of the triangular head.
-    plot([sx basex], [sy basey], '-', 'Color', edgeColor, 'LineWidth', lw);
-
-    % Sharp filled triangular arrowhead.
-    hx = [tipx, basex + headWid*px, basex - headWid*px];
-    hy = [tipy, basey + headWid*py, basey - headWid*py];
-    patch(hx, hy, edgeColor, 'EdgeColor', edgeColor, 'LineWidth', 0.5);
-end
-
-function draw_network_line_no_arrow(x1, y1, x2, y2, lw, edgeColor)
-    % Zero-lag link: no leader/follower direction is implied.
-    dx = x2 - x1;
-    dy = y2 - y1;
-    d = hypot(dx, dy);
-    if d <= eps
-        return;
-    end
-    ux = dx / d;
-    uy = dy / d;
-    nodeRadius = 0.17;
-    sx = x1 + nodeRadius * ux;
-    sy = y1 + nodeRadius * uy;
-    ex = x2 - nodeRadius * ux;
-    ey = y2 - nodeRadius * uy;
-    plot([sx ex], [sy ey], '-', 'Color', edgeColor, 'LineWidth', lw);
-end
-
-
-
-function Stats = compute_lag_direction_stats(LagResults, reliabilityThreshold)
-
-    % Summarize optimal lag clustering and directionality for every
-    % TargetFeature--MusicFeature pair.
-    % Lag convention used throughout the script:
-    %   lag > 0 : target follows music, i.e. Ampl leads target
-    %   lag < 0 : target leads Ampl
-    Stats = table();
-    if isempty(LagResults)
-        return;
-    end
-
-    tasks = unique(LagResults.Task, 'stable');
-    row = 0;
-    for t = 1:numel(tasks)
-        taskName = tasks{t};
-        taskIdx = strcmp(LagResults.Task, taskName);
-        targets = unique(LagResults.TargetFeature(taskIdx), 'stable');
-        musicFeatures = unique(LagResults.MusicFeature(taskIdx), 'stable');
-
-        for a = 1:numel(targets)
-            for b = 1:numel(musicFeatures)
-                idx = taskIdx & strcmp(LagResults.TargetFeature, targets{a}) & strcmp(LagResults.MusicFeature, musicFeatures{b});
-                if ~any(idx)
-                    continue;
-                end
-                T = LagResults(idx,:);
-                lags = T.BestLag_TargetMinusMusic;
-                cs = T.BestLaggedCS;
-                absCS = T.BestLaggedAbsCS;
-                rel = logical(T.Reliable);
-                lags = lags(isfinite(lags));
-                if isempty(lags)
-                    continue;
-                end
-
-                row = row + 1;
-                Stats.Task{row,1} = taskName;
-                Stats.TargetFeature{row,1} = targets{a};
-                Stats.MusicFeature{row,1} = musicFeatures{b};
-                Stats.N(row,1) = height(T);
-                Stats.NReliable(row,1) = sum(rel);
-                Stats.FracReliable(row,1) = mean(rel);
-                Stats.MeanBestLag(row,1) = mean(T.BestLag_TargetMinusMusic,'omitnan');
-                Stats.MedianBestLag(row,1) = median(T.BestLag_TargetMinusMusic,'omitnan');
-                Stats.StdBestLag(row,1) = std(T.BestLag_TargetMinusMusic,'omitnan');
-                Stats.FracMusicLeads(row,1) = mean(T.BestLag_TargetMinusMusic > 0,'omitnan');
-                Stats.FracTargetLeads(row,1) = mean(T.BestLag_TargetMinusMusic < 0,'omitnan');
-                Stats.FracZeroLag(row,1) = mean(T.BestLag_TargetMinusMusic == 0,'omitnan');
-                Stats.MeanBestCS(row,1) = mean(cs,'omitnan');
-                Stats.MeanBestAbsCS(row,1) = mean(absCS,'omitnan');
-                Stats.MedianBestAbsCS(row,1) = median(absCS,'omitnan');
-
-                relIdx = rel & isfinite(T.BestLag_TargetMinusMusic);
-                if any(relIdx)
-                    Stats.ReliableMeanLag(row,1) = mean(T.BestLag_TargetMinusMusic(relIdx),'omitnan');
-                    Stats.ReliableMedianLag(row,1) = median(T.BestLag_TargetMinusMusic(relIdx),'omitnan');
-                    Stats.ReliableFracMusicLeads(row,1) = mean(T.BestLag_TargetMinusMusic(relIdx) > 0,'omitnan');
-                    Stats.ReliableFracTargetLeads(row,1) = mean(T.BestLag_TargetMinusMusic(relIdx) < 0,'omitnan');
-                    Stats.ReliableMeanAbsCS(row,1) = mean(absCS(relIdx),'omitnan');
-                else
-                    Stats.ReliableMeanLag(row,1) = NaN;
-                    Stats.ReliableMedianLag(row,1) = NaN;
-                    Stats.ReliableFracMusicLeads(row,1) = NaN;
-                    Stats.ReliableFracTargetLeads(row,1) = NaN;
-                    Stats.ReliableMeanAbsCS(row,1) = NaN;
-                end
-
-                Stats.PassesFocusReliability(row,1) = Stats.FracReliable(row,1) >= reliabilityThreshold;
-            end
-        end
-    end
-end
-
-function FocusStats = compute_focus_lag_pair_stats(LagResults, FocusLagPairs, reliabilityThreshold)
-
-    FocusStats = table();
-    if isempty(LagResults) || isempty(FocusLagPairs)
-        return;
-    end
-
-    row = 0;
-    for k = 1:size(FocusLagPairs,1)
-        targetName = FocusLagPairs{k,1};
-        musicName  = FocusLagPairs{k,2};
-        idx = strcmp(LagResults.TargetFeature, targetName) & strcmp(LagResults.MusicFeature, musicName);
-        if ~any(idx)
-            continue;
-        end
-        T = LagResults(idx,:);
-        rel = logical(T.Reliable);
-        row = row + 1;
-        FocusStats.TargetFeature{row,1} = targetName;
-        FocusStats.MusicFeature{row,1} = musicName;
-        FocusStats.Pair{row,1} = sprintf('%s <- %s', targetName, musicName);
-        FocusStats.N(row,1) = height(T);
-        FocusStats.FracReliable(row,1) = mean(rel);
-        FocusStats.MeanBestAbsCS(row,1) = mean(T.BestLaggedAbsCS,'omitnan');
-        FocusStats.MedianBestAbsCS(row,1) = median(T.BestLaggedAbsCS,'omitnan');
-        FocusStats.MeanBestCS(row,1) = mean(T.BestLaggedCS,'omitnan');
-        FocusStats.MeanBestLag(row,1) = mean(T.BestLag_TargetMinusMusic,'omitnan');
-        FocusStats.MedianBestLag(row,1) = median(T.BestLag_TargetMinusMusic,'omitnan');
-        FocusStats.FracMusicLeads(row,1) = mean(T.BestLag_TargetMinusMusic > 0,'omitnan');
-        FocusStats.FracTargetLeads(row,1) = mean(T.BestLag_TargetMinusMusic < 0,'omitnan');
-        FocusStats.FracZeroLag(row,1) = mean(T.BestLag_TargetMinusMusic == 0,'omitnan');
-        FocusStats.PassesFocusReliability(row,1) = FocusStats.FracReliable(row,1) >= reliabilityThreshold;
-
-        relIdx = rel & isfinite(T.BestLag_TargetMinusMusic);
-        if any(relIdx)
-            FocusStats.ReliableMeanBestAbsCS(row,1) = mean(T.BestLaggedAbsCS(relIdx),'omitnan');
-            FocusStats.ReliableMeanLag(row,1) = mean(T.BestLag_TargetMinusMusic(relIdx),'omitnan');
-            FocusStats.ReliableFracMusicLeads(row,1) = mean(T.BestLag_TargetMinusMusic(relIdx) > 0,'omitnan');
-            FocusStats.ReliableFracTargetLeads(row,1) = mean(T.BestLag_TargetMinusMusic(relIdx) < 0,'omitnan');
-        else
-            FocusStats.ReliableMeanBestAbsCS(row,1) = NaN;
-            FocusStats.ReliableMeanLag(row,1) = NaN;
-            FocusStats.ReliableFracMusicLeads(row,1) = NaN;
-            FocusStats.ReliableFracTargetLeads(row,1) = NaN;
-        end
-    end
-
-    if ~isempty(FocusStats)
-        FocusStats = sortrows(FocusStats, {'PassesFocusReliability','FracReliable','MeanBestAbsCS'}, {'descend','descend','descend'});
-    end
-end
-
-
-function AR1Stats = compute_ar1_robustness_focus_stats(LagResults, FocusLagPairs, alpha, reliabilityThreshold)
-
-    % Summarize, for each focus music->target pair, both:
-    %   1) raw-delta Spearman best-lag CS with moving-block bootstrap p-values
-    %   2) AR(1)-prewhitened Pearson correlation at the same best lag
-    % This table answers whether a link survives after autocorrelation is removed.
-
-    AR1Stats = table();
-    if isempty(LagResults) || isempty(FocusLagPairs)
-        return;
-    end
-
-    row = 0;
-    for k = 1:size(FocusLagPairs,1)
-        targetName = FocusLagPairs{k,1};
-        musicName  = FocusLagPairs{k,2};
-        idx = strcmp(LagResults.TargetFeature, targetName) & strcmp(LagResults.MusicFeature, musicName);
-        if ~any(idx)
-            continue;
-        end
-        T = LagResults(idx,:);
-
-        row = row + 1;
-        AR1Stats.TargetFeature{row,1} = targetName;
-        AR1Stats.MusicFeature{row,1} = musicName;
-        AR1Stats.Pair{row,1} = sprintf('%s <- %s', targetName, musicName);
-        AR1Stats.N(row,1) = height(T);
-
-        % Main result: Spearman raw-delta lagged CS with block-bootstrap significance.
-        relBlock = isfinite(T.p_block_bootstrap) & T.p_block_bootstrap < alpha;
-        AR1Stats.Spearman_MeanBestCS(row,1) = mean(T.BestLaggedCS,'omitnan');
-        AR1Stats.Spearman_MeanBestAbsCS(row,1) = mean(T.BestLaggedAbsCS,'omitnan');
-        AR1Stats.Spearman_MedianBestAbsCS(row,1) = median(T.BestLaggedAbsCS,'omitnan');
-        AR1Stats.Spearman_BlockBoot_R(row,1) = mean(relBlock,'omitnan');
-        AR1Stats.Spearman_MeanBestLag(row,1) = mean(T.BestLag_TargetMinusMusic,'omitnan');
-        AR1Stats.Spearman_FracMusicLeads(row,1) = mean(T.BestLag_TargetMinusMusic > 0,'omitnan');
-        AR1Stats.Spearman_FracTargetLeads(row,1) = mean(T.BestLag_TargetMinusMusic < 0,'omitnan');
-        AR1Stats.Spearman_FracZeroLag(row,1) = mean(T.BestLag_TargetMinusMusic == 0,'omitnan');
-
-        % Robustness check: AR(1)-prewhitened Pearson at the SAME best lag.
-        hasAR = isfinite(T.Pearson_AR1_Whitened);
-        arSig = hasAR & isfinite(T.Pearson_AR1_p) & T.Pearson_AR1_p < alpha;
-        AR1Stats.AR1Pearson_MeanR(row,1) = mean(T.Pearson_AR1_Whitened,'omitnan');
-        AR1Stats.AR1Pearson_MeanAbsR(row,1) = mean(abs(T.Pearson_AR1_Whitened),'omitnan');
-        AR1Stats.AR1Pearson_MedianAbsR(row,1) = median(abs(T.Pearson_AR1_Whitened),'omitnan');
-        AR1Stats.AR1Pearson_Reliability(row,1) = mean(arSig,'omitnan');
-        AR1Stats.AR1Pearson_NValid(row,1) = sum(hasAR);
-
-        % Directional consistency after AR(1) whitening: sign agreement between
-        % raw-delta Spearman best-lag CS and AR(1)-whitened Pearson residual CS.
-        signOK = hasAR & isfinite(T.BestLaggedCS) & sign(T.BestLaggedCS) == sign(T.Pearson_AR1_Whitened);
-        AR1Stats.AR1Pearson_FracSignAgreement(row,1) = mean(signOK,'omitnan');
-
-        AR1Stats.PassesBlockBootstrap(row,1) = AR1Stats.Spearman_BlockBoot_R(row,1) >= reliabilityThreshold;
-        AR1Stats.SurvivesAR1Pearson(row,1) = AR1Stats.AR1Pearson_Reliability(row,1) >= reliabilityThreshold;
-
-        if AR1Stats.SurvivesAR1Pearson(row,1)
-            verdict = 'survives AR(1) whitening';
-        elseif AR1Stats.AR1Pearson_Reliability(row,1) >= 0.25
-            verdict = 'weak/partial AR(1) support';
-        else
-            verdict = 'does not survive AR(1) whitening';
-        end
-        AR1Stats.Verdict{row,1} = verdict;
-    end
-
-    if ~isempty(AR1Stats)
-        AR1Stats = sortrows(AR1Stats, ...
-            {'SurvivesAR1Pearson','AR1Pearson_Reliability','Spearman_BlockBoot_R','Spearman_MeanBestAbsCS'}, ...
-            {'descend','descend','descend','descend'});
-    end
-end
-
-function plot_ar1_robustness_summary(AR1Stats, reliabilityThreshold, alpha)
-
-    if isempty(AR1Stats)
-        text(0.5,0.5,'No AR(1) robustness statistics available','HorizontalAlignment','center');
-        axis off;
-        return;
-    end
-
-    S = sortrows(AR1Stats, {'AR1Pearson_Reliability','Spearman_BlockBoot_R','Spearman_MeanBestAbsCS'}, {'descend','descend','descend'});
-    nShow = min(14, height(S));
-    S = S(1:nShow,:);
-    labels = short_focus_pair_labels(S.Pair);
-
-    tl = tiledlayout(2,2,'TileSpacing','none','Padding','compact');
-    title(tl, sprintf('Raw \delta Spearman lagged CS vs AR(1)-whitened Pearson robustness, alpha = %.2f', alpha), 'FontWeight','bold');
-
-    nexttile; hold on; box on;
-    y = 1:nShow;
-    barh(y, [S.Spearman_MeanBestAbsCS S.AR1Pearson_MeanAbsR], 'grouped');
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xlabel('Mean magnitude');
-    title('Effect size: raw \delta Spearman vs AR(1) Pearson');
-    legend({'Spearman best |CS|','AR(1) Pearson |r|'}, 'Location','best','FontSize',28);
-    grid on;
-
-    nexttile; hold on; box on;
-    barh(y, [S.Spearman_BlockBoot_R S.AR1Pearson_Reliability], 'grouped');
-    xline(reliabilityThreshold,'k--','LineWidth',1.2);
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xlabel('Reliability fraction');
-    title(sprintf('Reliability: threshold R >= %.2f', reliabilityThreshold));
-    legend({'Block bootstrap R','AR(1) Pearson R'}, 'Location','best','FontSize',28);
-    xlim([0 1]);
-    grid on;
-
-    nexttile; hold on; box on;
-    barh(y, S.Spearman_MeanBestLag);
-    xline(0,'k--','LineWidth',1.1);
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xlabel('Mean best lag');
-    title('+ lag: Ampl leads target');
-    grid on;
-
-    nexttile; hold on; box on;
-    barh(y, S.AR1Pearson_FracSignAgreement);
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xlabel('Fraction sign agreement');
-    title('Sign agreement: Spearman CS vs AR(1) Pearson');
-    xlim([0 1]);
-    grid on;
-
-end
-
-function labels = short_focus_pair_labels(pairNames)
-    pairNames = cellstr(string(pairNames));
-    labels = pairNames;
-    labels = strrep(labels,'Frontal-L','FL'); labels = strrep(labels,'Frontal-R','FR');
-    labels = strrep(labels,'Temporal-L','TL'); labels = strrep(labels,'Temporal-R','TR');
-    labels = strrep(labels,'Central-L','CL'); labels = strrep(labels,'Central-R','CR'); labels = strrep(labels,'Central','C');
-    labels = strrep(labels,'Parietal-L','PL'); labels = strrep(labels,'Parietal-R','PR');
-    labels = strrep(labels,'Occipital-L','OL'); labels = strrep(labels,'Occipital-R','OR');
-    labels = strrep(labels, 'Sensorimotor', 'SM');
-    labels = strrep(labels, 'Frontal-Executive', 'FE');
-    labels = strrep(labels, 'Parietal', 'PI');
-    labels = strrep(labels, 'Occipital', 'Occ');
-    labels = strrep(labels, 'Auditory', 'Aud');
-end
-
-function plot_lag_direction_summary(Stats, reliabilityThreshold)
-
-    if isempty(Stats)
-        text(0.5,0.5,'No lag-direction statistics available','HorizontalAlignment','center');
-        axis off;
-        return;
-    end
-
-    % Show the top pairs ranked by reliability and magnitude.
-    S = sortrows(Stats, {'FracReliable','MeanBestAbsCS'}, {'descend','descend'});
-    nShow = min(12, height(S));
-    S = S(1:nShow,:);
-    labels = strcat(short_feature_label(S.TargetFeature), {' <- '}, short_feature_label(S.MusicFeature));
-
-    tl = tiledlayout(2,2,'TileSpacing','none','Padding','compact');
-    title(tl, sprintf('Lag distribution and directionality summary (focus R >= %.2f)', reliabilityThreshold), 'FontWeight','bold');
-
-    % Use numeric Y positions rather than categorical Y data. Some different
-    % task/music combinations can produce identical text labels, and MATLAB
-    % bar/barh requires categorical X/Y values to be unique. Numeric positions
-    % allow duplicate labels safely while preserving every row in the summary.
-    y = 1:nShow;
-
-    nexttile; hold on; box on;
-    barh(y, S.MeanBestAbsCS);
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xlabel('Mean best |CS|');
-    title('Lagged coupling magnitude');
-    grid on;
-
-    nexttile; hold on; box on;
-    barh(y, S.FracReliable);
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xline(reliabilityThreshold,'k--','LineWidth',1.2);
-    xlabel('Reliability fraction');
-    title('Reliability across subjects');
-    grid on;
-
-    nexttile; hold on; box on;
-    barh(y, S.MeanBestLag);
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xline(0,'k--','LineWidth',1.2);
-    xlabel('Mean best lag');
-    title('Lag clustering: + means Ampl leads target');
-    grid on;
-
-    nexttile; hold on; box on;
-    X = [S.FracMusicLeads, S.FracTargetLeads, S.FracZeroLag];
-    barh(y, X, 'stacked');
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xlabel('Fraction of subjects');
-    legend({'Music leads','Target leads','Zero lag'}, 'Location','bestoutside','FontSize',28);
-    title('Directionality of best lag');
-    grid on;
-end
-
-function plot_focus_lag_pair_summary(FocusStats, reliabilityThreshold)
-
-    if isempty(FocusStats)
-        text(0.5,0.5,'No focused lag-pair statistics available','HorizontalAlignment','center');
-        axis off;
-        return;
-    end
-
-    S = FocusStats;
-    nShow = min(14, height(S));
-    S = S(1:nShow,:);
-    labels = S.Pair;
-
-    tl = tiledlayout(2,2,'TileSpacing','none','Padding','compact');
-    title(tl, 'Focused music--physiology/brain lagged raw-delta CS pairs', 'FontWeight','bold');
-
-    % Numeric Y positions make the plot robust to duplicate pair labels.
-    y = 1:nShow;
-
-    nexttile; hold on; box on;
-    barh(y, S.MeanBestAbsCS);
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xlabel('Mean best |CS|');
-    title('Effect size');
-    grid on;
-
-    nexttile; hold on; box on;
-    barh(y, S.FracReliable);
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xline(reliabilityThreshold,'k--','LineWidth',1.2);
-    xlabel('Reliability fraction');
-    title(sprintf('Robust links: R >= %.2f', reliabilityThreshold));
-    grid on;
-
-    nexttile; hold on; box on;
-    barh(y, S.MeanBestLag);
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xline(0,'k--','LineWidth',1.2);
-    xlabel('Mean best lag');
-    title('+ lag: Ampl leads target');
-    grid on;
-
-    nexttile; hold on; box on;
-    X = [S.FracMusicLeads, S.FracTargetLeads, S.FracZeroLag];
-    barh(y, X, 'stacked');
-    set(gca,'YTick',y,'YTickLabel',labels,'YDir','reverse');
-    xlabel('Fraction of subjects');
-    legend({'Music leads','Target leads','Zero lag'}, 'Location','bestoutside','FontSize',28);
-    title('Directionality split');
-    grid on;
-end
-
-function txt = format_duration_hms(secondsValue)
-    % Convert seconds to a compact HH:MM:SS string for the progress bar.
-    if ~isfinite(secondsValue) || secondsValue < 0
-        txt = '--:--:--';
-        return;
-    end
-    totalSeconds = max(0, round(secondsValue));
-    hh = floor(totalSeconds / 3600);
-    mm = floor(mod(totalSeconds, 3600) / 60);
-    ss = mod(totalSeconds, 60);
-    txt = sprintf('%02d:%02d:%02d', hh, mm, ss);
-end
-
-function safe_close_waitbar(h)
-    % Close the waitbar safely if the script stops because of an error or
-    % the user interrupts execution.
-    try
-        if ~isempty(h) && isgraphics(h)
-            close(h);
-        end
-    catch
-    end
-end
-
-function out = short_feature_label(in)
-    in = cellstr(string(in));
-    out = in;
-    for i = 1:numel(in)
-        switch in{i}
-            case 'Frontal-L', out{i}='FL';
-            case 'Frontal-R', out{i}='FR';
-            case 'Temporal-L', out{i}='TL';
-            case 'Temporal-R', out{i}='TR';
-            case 'Central-L', out{i}='CL';
-            case 'Central-R', out{i}='CR';
-            case 'Central', out{i}='C';
-            case 'Parietal-L', out{i}='PL';
-            case 'Parietal-R', out{i}='PR';
-            case 'Parietal', out{i}='PAR';
-            case 'Occipital-L', out{i}='OL';
-            case 'Occipital-R', out{i}='OR';
-            case 'Occipital', out{i}='OCC';
-            case 'Auditory'
-                out{i} = 'AUD';
-            case 'Sensorimotor'
-                out{i} = 'SM';
-            case 'Frontal-Executive'
-                out{i} = 'FE';
-            case 'Parietal'
-                out{i} = 'PAR';
-            case 'Occipital'
-                out{i} = 'OCC';
-        end
-    end
-end
-
-function B = summarize_brain_only_map(CSmap, Relmap, groupLabels, EEGGroupNames)
-    brainIdx = find(ismember(groupLabels, EEGGroupNames));
-    B.NumBrainGroups = numel(brainIdx);
-    B.NumBrainPairs = 0;
-    B.MeanBrainCS = NaN;
-    B.MeanAbsBrainCS = NaN;
-    B.MedianAbsBrainCS = NaN;
-    B.FracReliableBrainPairs = NaN;
-    if numel(brainIdx) < 2, return; end
-
-    M = CSmap(brainIdx,brainIdx);
-    R = Relmap(brainIdx,brainIdx);
-    mask = triu(true(size(M)),1) & isfinite(M);
-    vals = M(mask);
-    rel = R(mask);
-    B.NumBrainPairs = numel(vals);
-    if isempty(vals), return; end
-    B.MeanBrainCS = mean(vals,'omitnan');
-    B.MeanAbsBrainCS = mean(abs(vals),'omitnan');
-    B.MedianAbsBrainCS = median(abs(vals),'omitnan');
-    B.FracReliableBrainPairs = mean(rel,'omitnan');
-end
-
-function [coord, nPairsUsed] = compute_rolling_brain_coordination_index(G, groupLabels, EEGGroupNames, windowPoints, windowMode, minSamplesPerPair, minPairs)
-    % Time-resolved network coordination from functional EEG scaling series.
-    % For each local window (trailing by default), compute Spearman correlation for every
-    % available EEG-group pair and average their absolute correlations.
-    labels = cellstr(string(groupLabels));
-    brainIdx = find(ismember(labels, EEGGroupNames));
-    T = size(G,2);
-    coord = nan(1,T);
-    nPairsUsed = nan(1,T);
-    if numel(brainIdx) < 3 || T < 3
-        return;
-    end
-
-    windowPoints = max(3, round(windowPoints));
-
-    for tt = 1:T
-        if strcmpi(windowMode,'centered')
-            halfW = floor(windowPoints/2);
-            a = max(1, tt-halfW);
-            b = min(T, tt+halfW);
-        else
-            % Default/primary: trailing (causal) local network state.
-            a = max(1, tt-windowPoints+1);
-            b = tt;
-        end
-        vals = [];
-        for ii = 1:numel(brainIdx)-1
-            for jj = ii+1:numel(brainIdx)
-                x = G(brainIdx(ii),a:b)';
-                y = G(brainIdx(jj),a:b)';
-                ok = isfinite(x) & isfinite(y);
-                x = x(ok); y = y(ok);
-                if numel(x) >= minSamplesPerPair && std(x)>0 && std(y)>0
-                    r = local_spearman_corr(x,y);
-                    if isfinite(r)
-                        vals(end+1,1) = abs(r); %#ok<AGROW>
-                    end
-                end
-            end
-        end
-        nPairsUsed(tt) = numel(vals);
-        if numel(vals) >= minPairs
-            coord(tt) = mean(vals,'omitnan');
-        end
-    end
-end
-
-function [csVal, nVal] = fixed_lag_value(allLagCS, LagRange, wantedLag, target, music, UseDeltaDiffForCS)
-    idx = find(LagRange == wantedLag, 1);
-    if isempty(idx)
-        csVal = NaN;
-        nVal = NaN;
-        return;
-    end
-    csVal = allLagCS(idx);
-    [x,y] = align_target_music_at_lag(target, music, wantedLag, UseDeltaDiffForCS);
-    ok = isfinite(x) & isfinite(y);
-    nVal = sum(ok);
-end
-
-function FixedRows = lag_rows_to_fixed_lag_table(LagRows, LagRange, FixedLagValues)
-    FixedRows = table();
-    if isempty(LagRows), return; end
-    for r = 1:height(LagRows)
-        for k = 1:numel(FixedLagValues)
-            lag = FixedLagValues(k);
-            col = lag_column_name(lag);
-            ncol = ['N_' col(4:end)];  % CS_LagX -> N_LagX
-            if ~ismember(col, LagRows.Properties.VariableNames)
-                continue;
-            end
-            row = table();
-            row.Dyad = LagRows.Dyad(r);
-            row.Task = LagRows.Task(r);
-            row.Participant = LagRows.Participant(r);
-            row.Subject = LagRows.Subject(r);
-            row.TargetFeature = LagRows.TargetFeature(r);
-            row.MusicFeature = LagRows.MusicFeature(r);
-            row.Lag = lag;
-            row.LagMeaning = {lag_meaning(lag)};
-            row.CS = LagRows.(col)(r);
-            row.AbsCS = abs(row.CS);
-            if ismember(ncol, LagRows.Properties.VariableNames)
-                row.N = LagRows.(ncol)(r);
-            else
-                row.N = NaN;
-            end
-            row.CorrelationMethod = LagRows.CorrelationMethod(r);
-            FixedRows = [FixedRows; row]; %#ok<AGROW>
-        end
-    end
-end
-
-function name = lag_column_name(lag)
-    switch lag
-        case -2, name = 'CS_LagMinus2';
-        case -1, name = 'CS_LagMinus1';
-        case 0,  name = 'CS_Lag0';
-        case 1,  name = 'CS_LagPlus1';
-        case 2,  name = 'CS_LagPlus2';
-        otherwise, error('Unsupported fixed lag: %g', lag);
-    end
-end
-
-function Stats = aggregate_fixed_lag_by_task(FixedRows, taskList)
-    Stats = table();
-    if isempty(FixedRows), return; end
-    targets = unique(FixedRows.TargetFeature, 'stable');
-    lags = unique(FixedRows.Lag, 'sorted');
-    for t = 1:numel(taskList)
-        task = taskList{t};
-        for g = 1:numel(targets)
-            target = targets{g};
-            for k = 1:numel(lags)
-                lag = lags(k);
-                idx = strcmp(FixedRows.Task,task) & strcmp(FixedRows.TargetFeature,target) & FixedRows.Lag==lag & isfinite(FixedRows.CS);
-                x = FixedRows.CS(idx);
-                n = numel(x);
-                if n == 0, continue; end
-                if n > 1
-                    sem = std(x,'omitnan')/sqrt(n);
-                    semAbs = std(abs(x),'omitnan')/sqrt(n);
-                else
-                    sem = NaN; semAbs = NaN;
-                end
-                row = table({task},{target},lag,n,mean(x,'omitnan'),sem,mean(abs(x),'omitnan'),semAbs, ...
-                    mean(x>0,'omitnan'), ...
-                    'VariableNames', {'Task','TargetFeature','Lag','NSubjects','MeanCS','SEM_CS','MeanAbsCS','SEM_AbsCS','FracPositive'});
-                Stats = [Stats; row]; %#ok<AGROW>
-            end
-        end
-    end
-end
-
-function plot_brain_music_paper_summary(BrainTaskStats, FixedLagTaskStats, EEGGroupNames, IncludeECG, IncludeRESP, BrainNetworkCoordName)
-    tl = tiledlayout(2,2,'TileSpacing','none','Padding','compact');
-    title(tl, 'Trial-specific brain coordination and music-amplitude coupling to network organization', 'FontWeight','bold');
-
-    % Panel A: static brain-only CS by experimental trial.
-    nexttile; hold on; box on;
-    x = 1:height(BrainTaskStats);
-    errorbar(x, BrainTaskStats.MeanAbsBrainCS, BrainTaskStats.SEM_AbsBrainCS, 'o-','LineWidth',1.3);
-    set(gca,'XTick',x,'XTickLabel',BrainTaskStats.Task); grid on;
-    xlabel('Trial / experiment'); ylabel('Mean |CS| among EEG functional groups');
-    title('A. Brain-only complexity coordination');
-
-    % Panel B: mean dynamic rolling network coordination by trial.
-    nexttile; hold on; box on;
-    errorbar(x, BrainTaskStats.MeanDynamicBrainNetworkCoord, BrainTaskStats.SEM_DynamicBrainNetworkCoord, 'o-','LineWidth',1.3);
-    set(gca,'XTick',x,'XTickLabel',BrainTaskStats.Task); grid on;
-    xlabel('Trial / experiment'); ylabel('Mean rolling network coordination');
-    title('B. Dynamic brain-network coordination state');
-
-    % Panel C: Ampl -> derived network coordination at pre-specified lags.
-    musicTasks = unique(FixedLagTaskStats.Task,'stable');
-    lags = unique(FixedLagTaskStats.Lag,'sorted');
-    Hnet = nan(numel(musicTasks),numel(lags));
-    for j=1:numel(musicTasks)
-        for k=1:numel(lags)
-            idx = strcmp(FixedLagTaskStats.TargetFeature,BrainNetworkCoordName) & ...
-                  strcmp(FixedLagTaskStats.Task,musicTasks{j}) & FixedLagTaskStats.Lag==lags(k);
-            if any(idx), Hnet(j,k)=FixedLagTaskStats.MeanCS(find(idx,1)); end
-        end
-    end
-    nexttile;
-    imagesc(Hnet); colorbar; caxis([-0.5 0.5]);
-    set(gca,'XTick',1:numel(lags),'XTickLabel',compose('%+d',lags), ...
-        'YTick',1:numel(musicTasks),'YTickLabel',musicTasks);
-    xlabel('Lag in delta windows (+ = network follows Ampl)');
-    ylabel('Music trial');
-    title('C. Ampl vs brain-network coordination');
-
-    % Panel D: zero-lag regional/physiology music coupling.
-    targets = EEGGroupNames;
-    if IncludeECG, targets{end+1}='ECG'; end
-    if IncludeRESP, targets{end+1}='RESP'; end
-    Z = nan(numel(targets),numel(musicTasks));
-    for i=1:numel(targets)
-        for j=1:numel(musicTasks)
-            idx = strcmp(FixedLagTaskStats.TargetFeature,targets{i}) & strcmp(FixedLagTaskStats.Task,musicTasks{j}) & FixedLagTaskStats.Lag==0;
-            if any(idx), Z(i,j)=FixedLagTaskStats.MeanCS(find(idx,1)); end
-        end
-    end
-    nexttile;
-    imagesc(Z); colorbar; caxis([-0.5 0.5]);
-    set(gca,'XTick',1:numel(musicTasks),'XTickLabel',musicTasks, ...
-        'YTick',1:numel(targets),'YTickLabel',short_target_labels(targets));
-    xlabel('Music trial'); ylabel('Target');
-    title('D. Ampl-target CS at lag 0');
-end
-
-function plot_network_music_shortlag_summary(NetStats, BrainNetworkCoordName)
-    if isempty(NetStats)
-        text(0.5,0.5,'No network-level music statistics available','HorizontalAlignment','center');
-        axis off; return;
-    end
-    tasks = unique(NetStats.Task,'stable');
-    lags = unique(NetStats.Lag,'sorted');
-    tl = tiledlayout(1,2,'TileSpacing','none','Padding','compact');
-    title(tl, sprintf('Music amplitude vs %s at pre-specified short lags', BrainNetworkCoordName), ...
-        'Interpreter','none','FontWeight','bold');
-
-    nexttile; hold on; box on;
-    for t=1:numel(tasks)
-        y = nan(size(lags)); e = nan(size(lags));
-        for k=1:numel(lags)
-            idx = strcmp(NetStats.Task,tasks{t}) & NetStats.Lag==lags(k);
-            if any(idx)
-                r=find(idx,1); y(k)=NetStats.MeanCS(r); e(k)=NetStats.SEM_CS(r);
-            end
-        end
-        errorbar(lags,y,e,'o-','LineWidth',1.2,'DisplayName',tasks{t});
-    end
-    yline(0,'k--'); xline(0,'k:'); grid on;
-    xlabel('Lag in delta windows (+ = network follows Ampl)');
-    ylabel('Mean signed CS');
-    title('Signed coupling by experiment');
-    legend('Location','best','FontSize',28);
-
-    nexttile; hold on; box on;
-    for t=1:numel(tasks)
-        y = nan(size(lags)); e = nan(size(lags));
-        for k=1:numel(lags)
-            idx = strcmp(NetStats.Task,tasks{t}) & NetStats.Lag==lags(k);
-            if any(idx)
-                r=find(idx,1); y(k)=NetStats.MeanAbsCS(r); e(k)=NetStats.SEM_AbsCS(r);
-            end
-        end
-        errorbar(lags,y,e,'o-','LineWidth',1.2,'DisplayName',tasks{t});
-    end
-    xline(0,'k:'); grid on;
-    xlabel('Lag in delta windows (+ = network follows Ampl)');
-    ylabel('Mean |CS|');
-    title('Coupling magnitude by experiment');
-    legend('Location','best','FontSize',28);
-end
-
-function out = short_target_labels(targets)
-    out = cell(size(targets));
-    for i=1:numel(targets), out{i}=short_target_label(targets{i}); end
-end
-
-function out = short_target_label(name)
-    switch name
-        case 'Frontal-L', out='FL';
-        case 'Frontal-R', out='FR';
-        case 'Temporal-L', out='TL';
-        case 'Temporal-R', out='TR';
-        case 'Central-L', out='CL';
-        case 'Central-R', out='CR';
-        case 'Central', out='C';
-        case 'Parietal-L', out='PL';
-        case 'Parietal-R', out='PR';
-        case 'Occipital-L', out='OL';
-        case 'Occipital-R', out='OR';
-        case 'Auditory', out='AUD';
-        case 'Sensorimotor', out='SM';
-        case 'Frontal-Executive', out='FE';
-        case 'Parietal', out='PAR';
-        case 'Occipital', out='OCC';
-        otherwise, out=name;
-    end
-end
-
-function BrainTaskStats = aggregate_brain_summary_by_task(BrainSummary, taskList, TrialClassification)
-    BrainTaskStats = table();
-    for i = 1:numel(taskList)
-        task = taskList{i};
-        idx = strcmp(BrainSummary.Task, task) & isfinite(BrainSummary.MeanAbsBrainCS);
-        x = BrainSummary.MeanAbsBrainCS(idx);
-        xr = BrainSummary.FracReliableBrainPairs(idx);
-        xs = BrainSummary.MeanBrainCS(idx);
-        xn = BrainSummary.MeanBrainNetworkCoord(idx);
-        n = numel(x);
-        if n > 1
-            semAbs = std(x,'omitnan')/sqrt(n);
-            semSigned = std(xs,'omitnan')/sqrt(n);
-            semRel = std(xr,'omitnan')/sqrt(n);
-            semNet = std(xn,'omitnan')/sqrt(sum(isfinite(xn)));
-        else
-            semAbs = NaN; semSigned = NaN; semRel = NaN; semNet = NaN;
-        end
-        cat = task_category_label(TrialClassification, task);
-        row = table({task},{cat},n,mean(xs,'omitnan'),semSigned,mean(x,'omitnan'),semAbs, ...
-            mean(xr,'omitnan'),semRel,mean(xn,'omitnan'),semNet, ...
-            'VariableNames', {'Task','TaskCategory','NSubjects','MeanBrainCS','SEM_BrainCS', ...
-            'MeanAbsBrainCS','SEM_AbsBrainCS','MeanFracReliableBrainPairs','SEM_FracReliableBrainPairs', ...
-            'MeanDynamicBrainNetworkCoord','SEM_DynamicBrainNetworkCoord'});
-        BrainTaskStats = [BrainTaskStats; row]; %#ok<AGROW>
-    end
-end
-
-function T = extract_brain_music_zero_lag(Results, EEGGroupNames)
-    T = table();
-    if isempty(Results), return; end
-    idx = ismember(Results.Feature1, EEGGroupNames) & strcmp(Results.Feature2,'Ampl');
-    if any(idx)
-        T = Results(idx,:);
-    end
-end
-
-function plot_brain_cs_by_task(BrainTaskStats)
-    if isempty(BrainTaskStats)
-        text(0.5,0.5,'No brain-only task statistics available','HorizontalAlignment','center');
-        axis off; return;
-    end
-    x = 1:height(BrainTaskStats);
-    labels = task_display_labels(BrainTaskStats.Task);
-    tl = tiledlayout(1,2,'TileSpacing','compact','Padding','compact');
-    title(tl,'Brain-only CS across trials (same EEG-only definition for every trial)','FontWeight','bold');
-
-    nexttile; hold on; box on;
-    h=errorbar(x, BrainTaskStats.MeanAbsBrainCS, BrainTaskStats.SEM_AbsBrainCS, 'o','LineWidth',1.2,'MarkerSize',7);fill_errorbar_marker(h);
-    set(gca,'XTick',x,'XTickLabel',labels); xtickangle(25);
-    ylabel('Mean |CS| among functional EEG groups');
-    title('Brain complexity coordination by trial'); grid on;
-
-    nexttile; hold on; box on;
-    h=errorbar(x, BrainTaskStats.MeanFracReliableBrainPairs, BrainTaskStats.SEM_FracReliableBrainPairs, 'o','LineWidth',1.2,'MarkerSize',7);fill_errorbar_marker(h);
-    set(gca,'XTick',x,'XTickLabel',labels); xtickangle(25);
-    ylabel('Fraction reliable EEG-group pairs'); ylim([0.5 1]); % FINAL: Supplement page 11 right panel starts at 0.5
-    title('Reliability of brain CS by trial'); grid on;
-end
-
-function plotTitle = make_analysis_title(taskName, trialLabel, UseDeltaDiffForCS)
-    if UseDeltaDiffForCS
-        metricName = 'dDelta-CS';
-    else
-        metricName = 'raw-delta CS';
-    end
-    plotTitle = sprintf('%s: within-subject functional brain %s across participants', ...
-        task_display_label(taskName), metricName);
-end
-
-function label = task_category_label(TrialClassification, taskName)
-    label = 'Unclassified';
-    if isempty(TrialClassification), return; end
-    idx = strcmp(TrialClassification.Task, taskName);
-    if any(idx)
-        label = TrialClassification.TaskCategory{find(idx,1)};
-    end
-end
-
-function TrialClassification = build_trial_classification(FileTrialInfo, taskList)
-    TrialClassification = table();
-    for i = 1:numel(taskList)
-        task = taskList{i};
-        idx = strcmp(FileTrialInfo.Task, task);
-        n = sum(idx);
-        nAmpl = sum(FileTrialInfo.HasAmplColumn(idx));
-        if n == 0
-            cat = 'NoFiles';
-        elseif nAmpl == n
-            cat = 'TaskCondition';
-        elseif nAmpl == 0
-            cat = 'TaskCondition';
-        else
-            cat = 'MIXED_CheckInput';
-        end
-        nUsable = sum(FileTrialInfo.HasUsableAmpl(idx));
-        row = table({task}, n, nAmpl, n-nAmpl, nUsable, nAmpl/max(1,n), {cat}, ...
-            'VariableNames', {'Task','NFiles','NAmplPresent','NAmplAbsent','NUsableAmpl', ...
-            'FractionAmplPresent','TaskCategory'});
-        TrialClassification = [TrialClassification; row]; %#ok<AGROW>
-    end
-end
-
-function [A1,A2,A3,A4,AN,labelsOut] = subset_present_features(A1,A2,A3,A4,AN,labelsIn)
-    % Remove features that have no observations for the current task. This
-    % prevents a blank Ampl row/column from appearing in no-music trials.
-    present = any(AN > 0, 1) | any(AN > 0, 2)';
-    if ~any(present)
-        present = true(1,numel(labelsIn));
-    end
-    A1 = A1(present,present);
-    A2 = A2(present,present);
-    A3 = A3(present,present);
-    A4 = A4(present,present);
-    AN = AN(present,present);
-    labelsOut = labelsIn(present);
-end
-
-function out = ternary_text(tf, a, b)
-    if tf, out = a; else, out = b; end
-end
-
-function shortNames = short_group_names(GroupNames)
-    shortNames = GroupNames;
-    for i = 1:numel(GroupNames)
-        shortNames{i} = short_one(GroupNames{i});
-    end
-end
-
-
-function save_paper_figure_600(fig, folderName, fileName, fontScale)
-    % Main figures use 1.30x typography. Supplementary Figures S1--S8
-    if nargin < 4 || isempty(fontScale), fontScale = 1.00; end
-    standardize_supplement_figure(fig);
-    fill_all_circle_markers(fig);
-    add_listen_right_margin(fig);
-    % High-resolution working copy.
-    if ~exist(folderName,'dir'), mkdir(folderName); end
-    exportgraphics(fig, fullfile(folderName,fileName), 'Resolution',600);
-end
-
-function save_frontiers_figure(fig, folderName, stem, fontScale)
-    % Main figures use publication scaling. Every Supplement figure uses the
-    % same absolute typography standard as the page-2 heat-map panels.
-    if nargin < 4 || isempty(fontScale), fontScale = 1.00; end
-    standardize_supplement_figure(fig);
-    fill_all_circle_markers(fig);
-    add_listen_right_margin(fig);
-    % Frontiers-ready individual figure files.
-    % with JPEG/TIFF accepted and high-resolution/vector source useful.
-    if ~exist(folderName,'dir'), mkdir(folderName); end
-    exportgraphics(fig,fullfile(folderName,[stem '.tif']),'Resolution',300);
-    exportgraphics(fig,fullfile(folderName,[stem '.jpg']),'Resolution',600);
-    exportgraphics(fig,fullfile(folderName,[stem '.pdf']),'ContentType','vector');
-end
-
-function T = build_functional_pair_subject_table(Results, EEGGroupNames)
-    T = table();
-    if isempty(Results), return; end
-    f1 = cellstr(string(Results.Feature1));
-    f2 = cellstr(string(Results.Feature2));
-    isEEG = ismember(f1,EEGGroupNames) & ismember(f2,EEGGroupNames);
-    % Keep one orientation only because Results contains symmetric maps.
-    keep = isEEG & Results.Feature1_Index < Results.Feature2_Index & isfinite(Results.CS);
-    R = Results(keep,:);
-    if isempty(R), return; end
-    T = table(R.Dyad,R.Task,R.Participant,R.Subject,R.Feature1,R.Feature2, ...
-        strcat(R.Feature1,{'--'},R.Feature2),R.CS,abs(R.CS),R.Reliable, ...
-        'VariableNames',{'Dyad','Task','Participant','Subject','Feature1','Feature2','Pair','CS','AbsCS','Reliable'});
-end
-
-function S = aggregate_functional_pairs_by_task(T, taskList, EEGGroupNames)
-    S = table();
-    if isempty(T), return; end
-    pairs = canonical_functional_pairs(EEGGroupNames);
-    for p=1:size(pairs,1)
-        pairName = [pairs{p,1} '--' pairs{p,2}];
-        for t=1:numel(taskList)
-            idx = strcmp(T.Pair,pairName) & strcmp(T.Task,taskList{t}) & isfinite(T.CS);
-            x = T.CS(idx); a = T.AbsCS(idx); r = T.Reliable(idx);
-            if isempty(x), continue; end
-            n=numel(x);
-            sem = NaN; semAbs=NaN;
-            if n>1
-                sem=std(x,'omitnan')/sqrt(n);
-                semAbs=std(a,'omitnan')/sqrt(n);
-            end
-            row=table({taskList{t}},{pairs{p,1}},{pairs{p,2}},{pairName},n, ...
-                mean(x,'omitnan'),sem,mean(a,'omitnan'),semAbs,mean(r,'omitnan'), ...
-                'VariableNames',{'Task','Feature1','Feature2','Pair','NSubjects','MeanCS','SEM_CS','MeanAbsCS','SEM_AbsCS','FracReliable'});
-            S=[S;row]; %#ok<AGROW>
-        end
-    end
-end
-
-function P = canonical_functional_pairs(EEGGroupNames)
-    P={};
-    k=0;
-    for i=1:numel(EEGGroupNames)-1
-        for j=i+1:numel(EEGGroupNames)
-            k=k+1; P{k,1}=EEGGroupNames{i}; P{k,2}=EEGGroupNames{j}; %#ok<AGROW>
-        end
-    end
-end
-
-function S = repeated_measures_functional_pair_tests(T, taskList, EEGGroupNames)
-    % Friedman omnibus test for each functional connection across trials.
-    % Uses only subjects having that pair in every compared task.
-    S=table();
-    if isempty(T), return; end
-    pairs=canonical_functional_pairs(EEGGroupNames);
-    for p=1:size(pairs,1)
-        pairName=[pairs{p,1} '--' pairs{p,2}];
-        sub=unique(T.Subject(strcmp(T.Pair,pairName)),'stable');
-        X=nan(numel(sub),numel(taskList));
-        for i=1:numel(sub)
-            for t=1:numel(taskList)
-                idx=strcmp(T.Pair,pairName)&strcmp(T.Subject,sub{i})&strcmp(T.Task,taskList{t})&isfinite(T.AbsCS);
-                if any(idx), X(i,t)=mean(T.AbsCS(idx),'omitnan'); end
-            end
-        end
-        complete=all(isfinite(X),2);
-        Xc=X(complete,:);
-        n=sum(complete);
-        pval=NaN; chi2=NaN;
-        if n>=3 && size(Xc,2)>=3
-            [pval,tbl]=friedman(Xc,1,'off');
-            try chi2=tbl{2,5}; catch, chi2=NaN; end
-        end
-        row=table({pairName},{pairs{p,1}},{pairs{p,2}},n,chi2,pval, ...
-            'VariableNames',{'Pair','Feature1','Feature2','NComplete','FriedmanChi2','P_Friedman'});
-        S=[S;row]; %#ok<AGROW>
-    end
-    if ~isempty(S)
-        S.KendallW = S.FriedmanChi2 ./ (S.NComplete .* max(1,numel(taskList)-1));
-        S.Q_FDR_BH = bh_fdr_local(S.P_Friedman);
-        S.SignificantFDR = S.Q_FDR_BH < 0.05;
-    end
-end
-
-function q = bh_fdr_local(p)
-    p=p(:); q=nan(size(p));
-    ok=isfinite(p); pv=p(ok); m=numel(pv);
-    if m==0, return; end
-    [ps,ord]=sort(pv);
-    qs=ps.*m./(1:m)';
-    for i=m-1:-1:1, qs(i)=min(qs(i),qs(i+1)); end
-    qs=min(qs,1);
-    tmp=nan(m,1); tmp(ord)=qs; q(ok)=tmp;
-end
-
-function plot_paper_global_task_reorganization(B)
-    if isempty(B), axis off; text(.5,.5,'No brain task statistics','HorizontalAlignment','center'); return; end
-    x=1:height(B);
-    tl=tiledlayout(2,2,'TileSpacing','none','Padding','compact');
-    title(tl,'Task-dependent reorganization of within-brain functional complexity coordination','FontWeight','bold');
-    nexttile; errorbar(x,B.MeanAbsBrainCS,B.SEM_AbsBrainCS,'o-','LineWidth',1.5); grid on; box on;
-    set(gca,'XTick',x,'XTickLabel',B.Task); ylabel('Mean |CS|'); title('A. Global functional brain coordination');
-    nexttile; errorbar(x,B.MeanDynamicBrainNetworkCoord,B.SEM_DynamicBrainNetworkCoord,'o-','LineWidth',1.5); grid on; box on;
-    set(gca,'XTick',x,'XTickLabel',B.Task); ylabel('Rolling coordination'); title('B. Dynamic network coordination');
-    nexttile; errorbar(x,B.MeanFracReliableBrainPairs,B.SEM_FracReliableBrainPairs,'o-','LineWidth',1.5); grid on; box on;
-    set(gca,'XTick',x,'XTickLabel',B.Task); ylabel('Reliable-pair fraction'); title('C. Reliability of functional coupling');
-    nexttile; errorbar(x,B.MeanBrainCS,B.SEM_BrainCS,'o-','LineWidth',1.5); yline(0,'k--'); grid on; box on;
-    set(gca,'XTick',x,'XTickLabel',B.Task); ylabel('Signed mean CS'); title('D. Direction of coordination');
-end
-
-function plot_paper_functional_pair_heatmap(S, taskList, EEGGroupNames)
-    pairs=canonical_functional_pairs(EEGGroupNames);
-    H=nan(size(pairs,1),numel(taskList)); R=H;
-    labels=cell(size(pairs,1),1);
-    for p=1:size(pairs,1)
-        labels{p}=[short_one(pairs{p,1}) '-' short_one(pairs{p,2})];
-        pairName=[pairs{p,1} '--' pairs{p,2}];
-        for t=1:numel(taskList)
-            idx=strcmp(S.Pair,pairName)&strcmp(S.Task,taskList{t});
-            if any(idx), H(p,t)=S.MeanAbsCS(find(idx,1)); R(p,t)=S.FracReliable(find(idx,1)); end
-        end
-    end
-    tl=tiledlayout(1,2,'TileSpacing','none','Padding','compact');
-    title(tl,'Functional connections across experimental trials','FontWeight','bold');
-    nexttile; imagesc(H); colorbar; set(gca,'XTick',1:numel(taskList),'XTickLabel',taskList,'YTick',1:numel(labels),'YTickLabel',labels);
-    xlabel('Trial'); ylabel('Functional connection'); title('A. Mean |CS|');
-    nexttile; imagesc(R,[0 1]); colorbar; set(gca,'XTick',1:numel(taskList),'XTickLabel',taskList,'YTick',1:numel(labels),'YTickLabel',labels);
-    xlabel('Trial'); ylabel('Functional connection'); title('B. Fraction reliable');
-end
-
-function plot_paper_task_networks(S, taskList, EEGGroupNames)
-    n=numel(taskList); nr=2; nc=ceil(n/nr);
-    tl=tiledlayout(nr,nc,'TileSpacing','none','Padding','compact');
-    title(tl,'Functional complexity networks by experimental trial','FontWeight','bold');
-    theta=linspace(pi/2,pi/2+2*pi,numel(EEGGroupNames)+1); theta(end)=[];
-    xy=[cos(theta(:)) sin(theta(:))];
-    for t=1:n
-        nexttile; hold on; axis equal off;
-        task=taskList{t};
-        for i=1:numel(EEGGroupNames)-1
-            for j=i+1:numel(EEGGroupNames)
-                pairName=[EEGGroupNames{i} '--' EEGGroupNames{j}];
-                idx=strcmp(S.Pair,pairName)&strcmp(S.Task,task);
-                if any(idx)
-                    rr=find(idx,1); w=S.MeanAbsCS(rr); rel=S.FracReliable(rr);
-                    if isfinite(w)
-                        lw=0.5+6*w;
-                        if rel>=0.5
-                            plot(xy([i j],1),xy([i j],2),'-','LineWidth',lw);
-                        else
-                            plot(xy([i j],1),xy([i j],2),'--','LineWidth',max(.5,lw*.65));
-                        end
-                    end
-                end
-            end
-        end
-        scatter(xy(:,1),xy(:,2),90,'filled','MarkerFaceColor',[0.95 0.05 0.50],'MarkerEdgeColor','k','Tag','KMNetworkNode');
-        for i=1:numel(EEGGroupNames), text(1.16*xy(i,1),1.16*xy(i,2),short_one(EEGGroupNames{i}),'HorizontalAlignment','center','FontWeight','bold'); end
-        title(task_display_label(task)); xlim([-1.4 1.4]); ylim([-1.4 1.4]);
-    end
-end
-
-function plot_paper_pair_effects(S, RM, taskList, EEGGroupNames)
-    pairs=canonical_functional_pairs(EEGGroupNames);
-    nP=size(pairs,1);
-    H=nan(nP,numel(taskList)); labels=cell(nP,1);
-    for p=1:nP
-        pairName=[pairs{p,1} '--' pairs{p,2}]; labels{p}=[short_one(pairs{p,1}) '-' short_one(pairs{p,2})];
-        for t=1:numel(taskList)
-            idx=strcmp(S.Pair,pairName)&strcmp(S.Task,taskList{t});
-            if any(idx), H(p,t)=S.MeanAbsCS(find(idx,1)); end
-        end
-    end
-    nexttile(tiledlayout(1,1,'TileSpacing','none','Padding','compact')); hold on; box on;
-    for p=1:nP, h=plot(1:numel(taskList),H(p,:),'o','LineWidth',1.0,'MarkerSize',9);fill_line_marker(h); end
-    set(gca,'XTick',1:numel(taskList),'XTickLabel',task_display_labels(taskList)); grid on;
-    % Supplement Figure S1: move Rest and Listen inward from the y-axis/box.
-    xlim(gca,[0.45 numel(taskList)+0.75]);
-    xlabel('Trial'); ylabel('Mean |CS|'); title('Task trajectories of the 10 functional brain connections');
-    lgd=legend(labels,'Location','northeast'); lgd.FontSize=28; lgd.Box='on';
-    if ~isempty(RM)
-        sig=RM.Pair(RM.SignificantFDR);
-        if ~isempty(sig)
-            subtitle(['FDR-significant Friedman effects: ' strjoin(sig,', ')]);
-        else
-            subtitle('No connection-level Friedman effect survives FDR correction');
-        end
-    end
-end
-
-
-function [x,y,subs] = matched_pair_values(T,pairName,taskA,taskB)
-    subs=unique(T.Subject(strcmp(T.Pair,pairName)),'stable'); x=[]; y=[]; keepSubs={};
-    for i=1:numel(subs)
-        ia=strcmp(T.Pair,pairName)&strcmp(T.Subject,subs{i})&strcmp(T.Task,taskA)&isfinite(T.AbsCS);
-        ib=strcmp(T.Pair,pairName)&strcmp(T.Subject,subs{i})&strcmp(T.Task,taskB)&isfinite(T.AbsCS);
-        if any(ia)&&any(ib)
-            x(end+1,1)=mean(T.AbsCS(ia),'omitnan'); %#ok<AGROW>
-            y(end+1,1)=mean(T.AbsCS(ib),'omitnan'); %#ok<AGROW>
-            keepSubs{end+1,1}=subs{i}; %#ok<AGROW>
-        end
-    end
-    subs=keepSubs;
-end
-
-function S = repeated_measures_global_brain_tests(B, taskList)
-    S=table();
-    if isempty(B), return; end
-    metrics={'MeanAbsBrainCS','FracReliableBrainPairs','MeanBrainNetworkCoord'};
-    labels={'MeanAbsBrainCS','FracReliableBrainPairs','DynamicBrainNetworkCoord'};
-    for m=1:numel(metrics)
-        [X,subs]=matched_global_matrix(B,taskList,metrics{m}); %#ok<ASGLU>
-        n=size(X,1); pv=NaN; chi2=NaN; W=NaN;
-        if n>=3
-            [pv,tbl]=friedman(X,1,'off');
-            try chi2=tbl{2,5}; catch, chi2=NaN; end
-            if isfinite(chi2), W=chi2/(n*(numel(taskList)-1)); end
-        end
-        row=table({labels{m}},n,chi2,pv,W,'VariableNames',{'Outcome','NComplete','FriedmanChi2','P_Friedman','KendallW'});
-        S=[S;row]; %#ok<AGROW>
-    end
-    S.Q_FDR_BH=bh_fdr_local(S.P_Friedman); S.SignificantFDR=S.Q_FDR_BH<0.05;
-end
-
-function [X,subs] = matched_global_matrix(B,taskList,metric)
-    subs=unique(B.Subject,'stable'); X=nan(numel(subs),numel(taskList));
-    for i=1:numel(subs)
-        for t=1:numel(taskList)
-            idx=strcmp(B.Subject,subs{i})&strcmp(B.Task,taskList{t})&isfinite(B.(metric));
-            if any(idx), X(i,t)=mean(B.(metric)(idx),'omitnan'); end
-        end
-    end
-    keep=all(isfinite(X),2); X=X(keep,:); subs=subs(keep);
-end
-
-function [x,y] = matched_global_pair(B,taskA,taskB,metric)
-    subs=unique(B.Subject,'stable'); x=[]; y=[];
-    for i=1:numel(subs)
-        ia=strcmp(B.Subject,subs{i})&strcmp(B.Task,taskA)&isfinite(B.(metric));
-        ib=strcmp(B.Subject,subs{i})&strcmp(B.Task,taskB)&isfinite(B.(metric));
-        if any(ia)&&any(ib)
-            x(end+1,1)=mean(B.(metric)(ia),'omitnan'); %#ok<AGROW>
-            y(end+1,1)=mean(B.(metric)(ib),'omitnan'); %#ok<AGROW>
-        end
-    end
-end
-
-function rrb = rank_biserial_paired(d)
-    d=d(isfinite(d)&d~=0); if isempty(d), rrb=NaN; return; end
-    r=tiedrank(abs(d)); Wp=sum(r(d>0)); Wm=sum(r(d<0)); den=Wp+Wm;
-    if den>0, rrb=(Wp-Wm)/den; else, rrb=NaN; end
-end
-
-function plot_paper_global_task_reorganization_inference(Braw,Bavg,RM,PH,taskList)
-    tl=tiledlayout(2,2,'TileSpacing','none','Padding','compact');
-    title(tl,'Task-dependent reorganization of within-brain complexity coordination: matched-subject inference','FontWeight','bold');
-    outcomes={'MeanAbsBrainCS','FracReliableBrainPairs','MeanBrainNetworkCoord'};
-    avgMean={'MeanAbsBrainCS','MeanFracReliableBrainPairs','MeanDynamicBrainNetworkCoord'};
-    avgSem={'SEM_AbsBrainCS','SEM_FracReliableBrainPairs','SEM_DynamicBrainNetworkCoord'};
-    ttl={'A. Global functional coordination','B. Reliable functional-pair fraction','C. Dynamic network coordination'};
-    yl={'Mean |CS|','Reliable-pair fraction','Rolling coordination'};
-    for m=1:3
-        nexttile; hold on; box on; grid on;
-        subs=unique(Braw.Subject,'stable');
-        for i=1:numel(subs)
-            yy=nan(1,numel(taskList));
-            for t=1:numel(taskList)
-                q=strcmp(Braw.Subject,subs{i})&strcmp(Braw.Task,taskList{t})&isfinite(Braw.(outcomes{m}));
-                if any(q), yy(t)=mean(Braw.(outcomes{m})(q),'omitnan'); end
-            end
-            plot(1:numel(taskList),yy,'-','LineWidth',0.45,'HandleVisibility','off');
-        end
-        errorbar(1:height(Bavg),Bavg.(avgMean{m}),Bavg.(avgSem{m}),'o-','LineWidth',2.2);
-        set(gca,'XTick',1:numel(taskList),'XTickLabel',task_display_labels(taskList)); ylabel(yl{m}); title(ttl{m});
-        rmLabels={'MeanAbsBrainCS','FracReliableBrainPairs','DynamicBrainNetworkCoord'};
-        rr=find(strcmp(RM.Outcome,rmLabels{m}),1);
-        if ~isempty(rr), subtitle(sprintf('Friedman q=%.3g, Kendall W=%.2f, complete N=%d',RM.Q_FDR_BH(rr),RM.KendallW(rr),RM.NComplete(rr))); end
-    end
-    nexttile; axis off;
-    text(0,.95,'FDR-significant matched post-hoc contrasts','FontWeight','bold','VerticalAlignment','top');
-    y=.84;
-    if isempty(PH)||~any(PH.SignificantFDR)
-        text(0,y,'None after BH-FDR across the global post-hoc family.','VerticalAlignment','top');
-    else
-        R=PH(PH.SignificantFDR,:); [~,o]=sort(R.Q_FDR_AllPostHoc); R=R(o,:);
-        for i=1:min(height(R),12)
-            txt=sprintf('%s: %s -> %s, Delta=%.3f, r_{rb}=%.2f, q=%.3g, N=%d',R.Outcome{i},R.TaskA{i},R.TaskB{i},R.MeanDiff_BminusA(i),R.RankBiserial(i),R.Q_FDR_AllPostHoc(i),R.NMatched(i));
-            text(0,y,txt,'Interpreter','tex','FontSize',18,'VerticalAlignment','top'); y=y-.07;
-        end
-    end
-end
-
-function plot_paper_functional_pair_heatmap_inference(S,RM,taskList,EEGGroupNames)
-    pairs=canonical_functional_pairs(EEGGroupNames); nP=size(pairs,1);
-    H=nan(nP,numel(taskList)); labels=cell(nP,1);
-    for p=1:nP
-        pairName=[pairs{p,1} '--' pairs{p,2}]; labels{p}=[short_one(pairs{p,1}) '-' short_one(pairs{p,2})];
-        for t=1:numel(taskList)
-            idx=strcmp(S.Pair,pairName)&strcmp(S.Task,taskList{t}); if any(idx), H(p,t)=S.MeanAbsCS(find(idx,1)); end
-        end
-    end
-    tl=tiledlayout(1,2,'TileSpacing','none','Padding','compact'); title(tl,'The 10 functional connections: task profile and omnibus inference','FontWeight','bold');
-    nexttile; imagesc(H); colorbar; set(gca,'XTick',1:numel(taskList),'XTickLabel',taskList,'YTick',1:nP,'YTickLabel',labels); xlabel('Trial'); ylabel('Connection'); title('A. Mean |CS|');
-    nexttile; axis off; text(0,.98,'Friedman tests across Rest-Listen','FontWeight','bold','VerticalAlignment','top'); y=.89;
-    for p=1:nP
-        rr=find(strcmp(RM.Pair,[pairs{p,1} '--' pairs{p,2}]),1);
-        if isempty(rr), continue; end
-        mark=''; if RM.SignificantFDR(rr), mark=' *'; end
-        text(0,y,sprintf('%-9s  N=%2d   W=%.2f   p=%.3g   q=%.3g%s',labels{p},RM.NComplete(rr),RM.KendallW(rr),RM.P_Friedman(rr),RM.Q_FDR_BH(rr),mark),'FontName','FixedWidth','FontSize',20); y=y-.075;
-    end
-    text(0,.05,'* survives BH-FDR across the 6 omnibus connection tests','FontSize',18);
-end
-
-function plot_paper_task_networks_compact(S,taskList,EEGGroupNames)
-    % Draw seven mini-networks inside the current tile using inset axes.
-    parent=gca; axis(parent,'off'); pos=parent.Position; delete(parent);
-    n=numel(taskList); cols=4; rows=2;
-    for t=1:n
-        r=floor((t-1)/cols); c=mod(t-1,cols);
-        ax=axes('Position',[pos(1)+c*pos(3)/cols, pos(2)+(rows-1-r)*pos(4)/rows, pos(3)/cols*.92, pos(4)/rows*.88]); hold(ax,'on'); axis(ax,'equal'); axis(ax,'off');
-        theta=linspace(pi/2,pi/2+2*pi,numel(EEGGroupNames)+1); theta(end)=[]; xy=[cos(theta(:)) sin(theta(:))];
-        for i=1:numel(EEGGroupNames)-1, for j=i+1:numel(EEGGroupNames)
-            pairName=[EEGGroupNames{i} '--' EEGGroupNames{j}]; idx=strcmp(S.Pair,pairName)&strcmp(S.Task,taskList{t});
-            if any(idx), rr=find(idx,1); w=S.MeanAbsCS(rr); rel=S.FracReliable(rr); if isfinite(w), ls='--'; if rel>=.5, ls='-'; end; plot(ax,xy([i j],1),xy([i j],2),ls,'LineWidth',.5+5*w); end, end
-        end, end
-        scatter(ax,xy(:,1),xy(:,2),60,'filled','MarkerFaceColor',[0.95 0.05 0.50],'MarkerEdgeColor','k'); for i=1:numel(EEGGroupNames), text(ax,1.18*xy(i,1),1.18*xy(i,2),short_one(EEGGroupNames{i}),'HorizontalAlignment','center','FontSize',20,'FontWeight','bold'); end
-        title(ax,task_display_label(taskList{t})); xlim(ax,[-1.4 1.4]); ylim(ax,[-1.4 1.4]);
-    end
-end
-
-function plot_paper_pair_effects_compact(S,RM,taskList,EEGGroupNames)
-    pairs=canonical_functional_pairs(EEGGroupNames); hold on; box on; grid on; labels=cell(size(pairs,1),1);
-    for p=1:size(pairs,1)
-        pairName=[pairs{p,1} '--' pairs{p,2}]; labels{p}=[short_one(pairs{p,1}) '-' short_one(pairs{p,2})]; y=nan(1,numel(taskList));
-        for t=1:numel(taskList), idx=strcmp(S.Pair,pairName)&strcmp(S.Task,taskList{t}); if any(idx), y(t)=S.MeanAbsCS(find(idx,1)); end, end
-        plot(1:numel(taskList),y,'-o','LineWidth',1.0);
-    end
-    set(gca,'XTick',1:numel(taskList),'XTickLabel',task_display_labels(taskList)); xlabel('Trial'); ylabel('Mean |CS|'); title('All 10 functional-connection trajectories'); lgd=legend(labels,'Location','northeast'); lgd.FontSize=28; lgd.Box='on';
-    if ~isempty(RM), subtitle(sprintf('%d/10 connections survive omnibus BH-FDR',sum(RM.SignificantFDR))); end
-end
-
-function s=short_one(s)
-    switch s
-        case 'Auditory', s='A';
-        case 'Frontal-Executive', s='F';
-        case 'Sensorimotor', s='M';
-        case 'Parietal', s='P';
-        case 'Occipital', s='O';
-        case 'Frontal-L',   s='FL';
-        case 'Frontal-R',   s='FR';
-        case 'Temporal-L',  s='TL';
-        case 'Temporal-R',  s='TR';
-        case 'Central-L',   s='CL';
-        case 'Central-R',   s='CR';
-        case 'Central',     s='C';
-        case 'Parietal-L',  s='PL';
-        case 'Parietal-R',  s='PR';
-        case 'Parietal',    s='PAR';
-        case 'Occipital-L', s='OL';
-        case 'Occipital-R', s='OR';
-        case 'Occipital',   s='OCC';
-    end
-end
-
-
-function T=build_t0_global_contrasts(B,t0,tasks)
-T=table(); vars={'MeanAbsBrainCS','MeanBrainNetworkCoord','FracReliableBrainPairs'};
-labs={'GlobalAbsCS','DynamicNetworkCoord','ReliablePairFraction'};
-for m=1:numel(vars)
- if ~ismember(vars{m},B.Properties.VariableNames), continue; end
- for k=1:numel(tasks)
-  tk=tasks{k}; if strcmp(tk,t0), continue; end
-  [a,b]=pairvals(B,t0,tk,vars{m}); [p,rb,md,mn,lo,hi]=dstat(a,b);
-  T=[T;table(labs(m),{t0},{tk},numel(a),mn,md,lo,hi,p,rb,'VariableNames',{'Metric','Baseline','Task','NPaired','MeanDelta','MedianDelta','CI95_Low','CI95_High','P_Wilcoxon','RankBiserial'})]; %#ok<AGROW>
- end
 end
-end
-
-function T=build_t0_pair_contrasts(P,t0,tasks,G)
-T=table(); pp=canonical_functional_pairs(G);
-for j=1:size(pp,1)
- pn=[pp{j,1} '--' pp{j,2}]; Q=P(strcmp(P.Pair,pn),:);
- for k=1:numel(tasks)
-  tk=tasks{k}; if strcmp(tk,t0), continue; end
-  [a,b]=pairvals(Q,t0,tk,'AbsCS'); [p,rb,md,mn,lo,hi]=dstat(a,b);
-  T=[T;table({pn},pp(j,1),pp(j,2),{t0},{tk},numel(a),mn,md,lo,hi,p,rb,'VariableNames',{'Pair','Feature1','Feature2','Baseline','Task','NPaired','MeanDelta','MedianDelta','CI95_Low','CI95_High','P_Wilcoxon','RankBiserial'})]; %#ok<AGROW>
- end
-end
-end
-
-function T=add_fdr_by_metric(T)
-T.Q_FDR=nan(height(T),1); T.SignificantFDR=false(height(T),1);
-for u=unique(T.Metric,'stable')'
- idx=strcmp(T.Metric,u{1}); T.Q_FDR(idx)=bh_fdr_local(T.P_Wilcoxon(idx));
-end
-T.SignificantFDR=T.Q_FDR<.05;
-end
-
-function T=add_fdr_by_connection(T)
-T.Q_FDR=nan(height(T),1); T.SignificantFDR=false(height(T),1);
-for u=unique(T.Pair,'stable')'
- idx=strcmp(T.Pair,u{1}); T.Q_FDR(idx)=bh_fdr_local(T.P_Wilcoxon(idx));
-end
-T.SignificantFDR=T.Q_FDR<.05;
-end
-
-function [a,b]=pairvals(T,t0,t1,v)
-a=[]; b=[]; if isempty(T),return;end
-ss=intersect(unique(T.Subject(strcmp(T.Task,t0)),'stable'),unique(T.Subject(strcmp(T.Task,t1)),'stable'),'stable');
-for i=1:numel(ss)
- q0=strcmp(T.Subject,ss{i})&strcmp(T.Task,t0); q1=strcmp(T.Subject,ss{i})&strcmp(T.Task,t1);
- x=T.(v)(q0); y=T.(v)(q1); x=x(isfinite(x)); y=y(isfinite(y));
- if ~isempty(x)&&~isempty(y), a(end+1,1)=mean(x,'omitnan'); b(end+1,1)=mean(y,'omitnan'); end %#ok<AGROW>
-end
-end
-
-function [p,rb,md,mn,lo,hi]=dstat(a,b)
-d=b-a; d=d(isfinite(d)); n=numel(d); p=NaN;rb=NaN;md=NaN;mn=NaN;lo=NaN;hi=NaN;
-if n==0,return;end
-md=median(d);mn=mean(d);
-if n>=2
- try
-     p = signrank(d);
- catch
-     p = NaN;
- end
- z = d(d~=0);
- if ~isempty(z)
-     r = tiedrank(abs(z));
-     rb = (sum(r(z>0))-sum(r(z<0)))/sum(r);
- end
- bb = nan(2000,1);
- for k=1:2000
-     ii = randi(n,n,1);
-     bb(k) = mean(d(ii));
- end
- ci = prctile(bb,[2.5 97.5]);
- lo = ci(1);
- hi = ci(2);
-end
-end
-
-function S=summarize_t0_global_changes(B,t0,tasks)
-S=table();vars={'MeanAbsBrainCS','MeanBrainNetworkCoord','FracReliableBrainPairs'};labs={'GlobalAbsCS','DynamicNetworkCoord','ReliablePairFraction'};
-for m=1:numel(vars)
- if ~ismember(vars{m},B.Properties.VariableNames),continue;end
- for k=1:numel(tasks)
-  tk=tasks{k};
-  if strcmp(tk,t0), n=sum(strcmp(B.Task,t0)&isfinite(B.(vars{m}))); mn=0;se=0;
-  else,[a,b]=pairvals(B,t0,tk,vars{m});d=b-a;n=numel(d);mn=mean(d,'omitnan');se=std(d,'omitnan')/sqrt(max(n,1));end
-  S=[S;table(labs(m),{tk},n,mn,se,'VariableNames',{'Metric','Task','NPaired','MeanDelta','SEMDelta'})]; %#ok<AGROW>
- end
-end
-end
-
-function S=summarize_t0_pair_changes(P,t0,tasks,G)
-S=table();pp=canonical_functional_pairs(G);
-for j=1:size(pp,1)
- pn=[pp{j,1} '--' pp{j,2}];Q=P(strcmp(P.Pair,pn),:);
- for k=1:numel(tasks)
-  tk=tasks{k};
-  if strcmp(tk,t0),n=sum(strcmp(Q.Task,t0));mn=0;se=0;
-  else,[a,b]=pairvals(Q,t0,tk,'AbsCS');d=b-a;n=numel(d);mn=mean(d,'omitnan');se=std(d,'omitnan')/sqrt(max(n,1));end
-  S=[S;table({pn},{tk},n,mn,se,'VariableNames',{'Pair','Task','NPaired','MeanDelta','SEMDelta'})]; %#ok<AGROW>
- end
-end
-end
-
-function plot_t0_global_main(S,C)
-ref=C.Baseline{find(~cellfun(@isempty,C.Baseline),1)}; refLab=task_display_label(ref);
-mets={'GlobalAbsCS','DynamicNetworkCoord','ReliablePairFraction'};
-ttl={'A. Global functional coordination','B. Dynamic network coordination','C. Reliable-pair fraction'};
-tl=tiledlayout(1,3,'TileSpacing','loose','Padding','compact');
-title(tl,sprintf('Within-brain complexity coordination relative to %s',refLab),'FontWeight','bold','FontSize',18);
-for m=1:3
- nexttile;hold on;box on;grid on;Q=S(strcmp(S.Metric,mets{m}),:);x=1:height(Q);h=errorbar(x,Q.MeanDelta,Q.SEMDelta,'o','LineWidth',1.5,'MarkerSize',7);fill_errorbar_marker(h);yline(0,'k--');
- set(gca,'XTick',x,'XTickLabel',task_display_labels(Q.Task));ylabel(sprintf('%s from %s',char(916),refLab),'FontSize',30);xlabel('Condition','FontSize',30);title(ttl{m},'FontSize',15,'FontWeight','bold');yl=ylim;yr=max(eps,yl(2)-yl(1));
- % Publication rule: annotate only FDR-significant contrasts; show the effect value with *.
- for i=1:height(Q)
-  z=C(strcmp(C.Metric,mets{m})&strcmp(C.Task,Q.Task{i}),:);if isempty(z)||~z.SignificantFDR(1),continue;end
-  yy=Q.MeanDelta(i)+Q.SEMDelta(i)+.035*yr;
-  text(i,yy,sprintf('%+.3f',Q.MeanDelta(i)), ...
-      'HorizontalAlignment','center','FontSize',20,'FontWeight','bold','Interpreter','none');
-  text(i+.08,yy+.012*yr,'*','HorizontalAlignment','left','VerticalAlignment','bottom', ...
-      'FontSize',20,'FontWeight','bold','Interpreter','none');
- end
- % Extra 0.02 at the upper end of each of the three MAIN Figure 4 panels.
- yl=ylim(gca); ylim(gca,[yl(1) yl(2)+0.02]);
-end
-end
-
-function plot_t0_pair_heatmap(S,C,tasks,G)
-% Figure 5 remains a matrix because it carries the connection-level
-% inferential summary. Each cell now prints the actual mean DeltaCS value
-% in addition to n, q_FDR and rank-biserial r.
-ref=C.Baseline{find(~cellfun(@isempty,C.Baseline),1)}; refLab=task_display_label(ref); pp=canonical_functional_pairs(G);tt=tasks(~strcmp(tasks,ref));H=nan(size(pp,1),numel(tt));Q=H;N=H;lab=cell(size(pp,1),1);
-for j=1:size(pp,1)
- pn=[pp{j,1} '--' pp{j,2}];lab{j}=[short_one(pp{j,1}) '-' short_one(pp{j,2})];
- for k=1:numel(tt)
-  a=S(strcmp(S.Pair,pn)&strcmp(S.Task,tt{k}),:);b=C(strcmp(C.Pair,pn)&strcmp(C.Task,tt{k}),:);
-  if ~isempty(a),H(j,k)=a.MeanDelta(1);N(j,k)=a.NPaired(1);end;if ~isempty(b),Q(j,k)=b.Q_FDR(1);end
- end
-end
-imagesc(H);colorbar;c=max(abs(H(:)),[],'omitnan');if isfinite(c)&&c>0,caxis([-c c]);end
-set(gca,'XTick',1:numel(tt),'XTickLabel',task_display_labels(tt),'YTick',1:numel(lab),'YTickLabel',lab);xlabel(sprintf('Condition vs %s',refLab));ylabel('Functional connection');title(sprintf('%s-referenced change in functional complexity coordination',refLab),'FontSize',18,'FontWeight','bold');
-for j=1:size(H,1)
-    for k=1:size(H,2)
-        b=C(strcmp(C.Pair,[pp{j,1} '--' pp{j,2}]) & strcmp(C.Task,tt{k}),:);
-        if isfinite(H(j,k))
-            isSig = isfinite(Q(j,k)) && Q(j,k)<.05;
-            text(k,j-.08,sprintf('%.2f',H(j,k)), ...
-                'HorizontalAlignment','center','FontSize',24,'FontWeight','bold','Interpreter','none');
-            if isSig
-                text(k+.10,j-.10,'*','HorizontalAlignment','left','VerticalAlignment','bottom', ...
-                    'FontSize',24,'FontWeight','bold','Interpreter','none');
-            end
-        end
-        % No q/r text is printed in the figure. FDR significance is encoded only
-        % by the asterisk appended to the displayed mean DeltaCS value above.
-    end
-end
-end
-
-function plot_t0_change_networks(S,C,tasks,G)
-tt=tasks(~strcmp(tasks,'T01'));tl=tiledlayout(2,3,'TileSpacing','none','Padding','compact');title(tl,'Functional-network change relative to Rest','FontWeight','bold');
-th=linspace(pi/2,pi/2+2*pi,numel(G)+1);th(end)=[];xy=[cos(th(:)) sin(th(:))];
-for k=1:numel(tt)
- nexttile;hold on;axis equal off;
- for i=1:numel(G)-1
-     for j=i+1:numel(G)
-         pn=[G{i} '--' G{j}];
-         a=S(strcmp(S.Pair,pn)&strcmp(S.Task,tt{k}),:);
-         b=C(strcmp(C.Pair,pn)&strcmp(C.Task,tt{k}),:);
-         if isempty(a) || ~isfinite(a.MeanDelta(1))
-             continue;
-         end
-         d=a.MeanDelta(1);
-         lw=.5+10*abs(d);
-         ls='--';
-         if ~isempty(b) && b.SignificantFDR(1)
-             ls='-';
-         end
-         plot(xy([i j],1),xy([i j],2),ls,'LineWidth',lw);
-         text(mean(xy([i j],1)),mean(xy([i j],2)),sprintf('%.2f',d),'FontSize',16,'HorizontalAlignment','center');
-     end
- end
- scatter(xy(:,1),xy(:,2),80,'filled','MarkerFaceColor',[0.95 0.05 0.50],'MarkerEdgeColor','k');for i=1:numel(G),text(1.18*xy(i,1),1.18*xy(i,2),short_one(G{i}),'HorizontalAlignment','center','FontWeight','bold');end
- title([task_display_label(tt{k}) ' - Coord']);xlim([-1.45 1.45]);ylim([-1.45 1.45]);
-end
-end
-
-
-function W=build_weighted_network_metrics(P,tasks,G)
-W=table(); if isempty(P),return;end
-subs=unique(P.Subject,'stable');
-for s=1:numel(subs)
- for t=1:numel(tasks)
-  Q=P(strcmp(P.Subject,subs{s}) & strcmp(P.Task,tasks{t}),:); if isempty(Q),continue;end
-  A=nan(numel(G)); edge=[];
-  for i=1:numel(G)-1
-   for j=i+1:numel(G)
-    pn=[G{i} '--' G{j}]; z=Q(strcmp(Q.Pair,pn),:);
-    if ~isempty(z),v=mean(z.AbsCS,'omitnan');A(i,j)=v;A(j,i)=v;edge(end+1)=v;end %#ok<AGROW>
-   end
-  end
-  edge=edge(isfinite(edge)); if numel(edge)<3,continue;end
-  ns=nan(1,numel(G));
-  for i=1:numel(G),q=A(i,:);ns(i)=mean(q(isfinite(q)),'omitnan');end
-  row=table(Q.Dyad(1),Q.Task(1),Q.Participant(1),Q.Subject(1),mean(edge),std(edge),numel(edge), ...
-   'VariableNames',{'Dyad','Task','Participant','Subject','MeanEdgeWeight','EdgeWeightSD','NEdges'});
-  for i=1:numel(G),row.(['Strength_' matlab.lang.makeValidName(G{i})])=ns(i);end
-  % In the Frontal-14 model there is one pooled Auditory node.  For backward compatibility
-  % with existing tables the variable is still named TemporalHubStrength,
-  % but its value is now exactly the node strength of Auditory.
-  ia=find(strcmp(G,'Auditory'),1);
-  if isempty(ia), row.TemporalHubStrength=NaN; else, row.TemporalHubStrength=ns(ia); end
-  W=[W;row]; %#ok<AGROW>
- end
-end
-end
-
-function T=build_weighted_network_t0_contrasts(W,t0,tasks,G)
-T=table(); if isempty(W),return;end
-metrics=[{'MeanEdgeWeight','EdgeWeightSD','TemporalHubStrength'},arrayfun(@(i)['Strength_' matlab.lang.makeValidName(G{i})],1:numel(G),'UniformOutput',false)];
-for m=1:numel(metrics)
- if ~ismember(metrics{m},W.Properties.VariableNames),continue;end
- for k=1:numel(tasks)
-  tk=tasks{k};if strcmp(tk,t0),continue;end
-  [a,b]=pairvals(W,t0,tk,metrics{m});[p,rb,md,mn,lo,hi]=dstat(a,b);
-  T=[T;table(metrics(m),{t0},{tk},numel(a),mn,md,lo,hi,p,rb,'VariableNames',{'Metric','Baseline','Task','NPaired','MeanDelta','MedianDelta','CI95_Low','CI95_High','P_Wilcoxon','RankBiserial'})]; %#ok<AGROW>
- end
-end
-T=add_fdr_by_metric(T);
-end
-
-function S=build_m1m2_network_similarity(P,tasks,G)
-S=table();if isempty(P),return;end
-dyads=unique(P.Dyad,'stable');pp=canonical_functional_pairs(G);
-for d=1:numel(dyads)
- for t=1:numel(tasks)
-  Q=P(strcmp(P.Dyad,dyads{d}) & strcmp(P.Task,tasks{t}),:);if isempty(Q),continue;end
-  v1=nan(size(pp,1),1);v2=v1;
-  for p=1:size(pp,1)
-   pn=[pp{p,1} '--' pp{p,2}];
-   a=Q(strcmpi(Q.Participant,'M1')&strcmp(Q.Pair,pn),:);b=Q(strcmpi(Q.Participant,'M2')&strcmp(Q.Pair,pn),:);
-   if ~isempty(a),v1(p)=mean(a.AbsCS,'omitnan');end;if ~isempty(b),v2(p)=mean(b.AbsCS,'omitnan');end
-  end
-  ok=isfinite(v1)&isfinite(v2);if sum(ok)<3,continue;end
-  x=v1(ok);y=v2(ok);cs=dot(x,y)/(norm(x)*norm(y)+eps);rs=corr(x,y,'Type','Spearman','Rows','complete');
-  nd=norm(x-y)/(norm(x)+norm(y)+eps);mad=mean(abs(x-y),'omitnan');
-  S=[S;table(dyads(d),tasks(t),sum(ok),cs,rs,nd,mad,'VariableNames',{'Dyad','Task','NCommonEdges','CosineSimilarity','SpearmanEdgeSimilarity','NormalizedEuclideanDistance','MeanAbsEdgeDifference'})]; %#ok<AGROW>
- end
-end
-end
-
-function T=build_similarity_t0_contrasts(S,t0,tasks)
-T=table();if isempty(S),return;end
-metrics={'CosineSimilarity','SpearmanEdgeSimilarity','NormalizedEuclideanDistance','MeanAbsEdgeDifference'};
-for m=1:numel(metrics)
- for k=1:numel(tasks)
-  tk=tasks{k};if strcmp(tk,t0),continue;end
-  dd=intersect(unique(S.Dyad(strcmp(S.Task,t0)),'stable'),unique(S.Dyad(strcmp(S.Task,tk)),'stable'),'stable');a=[];b=[];
-  for j=1:numel(dd)
-   x=S.(metrics{m})(strcmp(S.Dyad,dd{j})&strcmp(S.Task,t0));y=S.(metrics{m})(strcmp(S.Dyad,dd{j})&strcmp(S.Task,tk));
-   x=x(isfinite(x));y=y(isfinite(y));if ~isempty(x)&&~isempty(y),a(end+1,1)=mean(x);b(end+1,1)=mean(y);end %#ok<AGROW>
-  end
-  [p,rb,md,mn,lo,hi]=dstat(a,b);
-  T=[T;table(metrics(m),{t0},{tk},numel(a),mn,md,lo,hi,p,rb,'VariableNames',{'Metric','Baseline','Task','NPairedDyads','MeanDelta','MedianDelta','CI95_Low','CI95_High','P_Wilcoxon','RankBiserial'})]; %#ok<AGROW>
- end
-end
-T=add_fdr_by_metric(T);
-end
-
-function plot_t0_change_networks_solid(S,C,tasks,G)
-tt=tasks(~strcmp(tasks,'T01'));tl=tiledlayout(2,3,'TileSpacing','none','Padding','compact');title(tl,'Weighted functional-network change relative to Rest','FontWeight','bold');
-th=linspace(pi/2,pi/2+2*pi,numel(G)+1);th(end)=[];xy=[cos(th(:)) sin(th(:))];
-for k=1:numel(tt)
- nexttile;hold on;axis equal off;
- for i=1:numel(G)-1
-  for j=i+1:numel(G)
-   pn=[G{i} '--' G{j}];a=S(strcmp(S.Pair,pn)&strcmp(S.Task,tt{k}),:);if isempty(a)||~isfinite(a.MeanDelta(1)),continue;end
-   d=a.MeanDelta(1);mag=min(abs(d),0.30);lw=0.6+8*(mag/0.30);
-   if d<0,col=[0.85 0.10 0.10];else,g=0.82-0.72*(mag/0.30);col=[g g g];end
-   plot(xy([i j],1),xy([i j],2),'-','LineWidth',lw,'Color',col);
-   text(mean(xy([i j],1)),mean(xy([i j],2)),sprintf('%.2f',d),'FontSize',16,'HorizontalAlignment','center');
-  end
- end
- scatter(xy(:,1),xy(:,2),85,'filled','MarkerFaceColor',[0.95 0.05 0.50],'MarkerEdgeColor','k','Tag','KMNetworkNode');
- for i=1:numel(G),text(1.18*xy(i,1),1.18*xy(i,2),short_one(G{i}),'HorizontalAlignment','center','FontWeight','bold');end
- title([task_display_label(tt{k}) ' - Coord']);xlim([-1.45 1.45]);ylim([-1.45 1.45]);
-end
-end
-
-function plot_weighted_network_measures(T,tasks,G)
-ref=T.Baseline{find(~cellfun(@isempty,T.Baseline),1)};refLab=task_display_label(ref);tt=tasks(~strcmp(tasks,ref));mets={'MeanEdgeWeight','EdgeWeightSD','TemporalHubStrength'};labs={'Global weighted coordination','Edge-weight heterogeneity','Auditory hub strength'};
-tl=tiledlayout(1,3,'TileSpacing','loose','Padding','compact');title(tl,sprintf('Weighted network measures: change from %s',refLab),'FontWeight','bold','FontSize',18);
-for m=1:3
- nexttile;hold on;box on;grid on;Q=T(strcmp(T.Metric,mets{m}),:);x=1:numel(tt);y=nan(size(x));lo=y;hi=y;
- for k=1:numel(tt),z=Q(strcmp(Q.Task,tt{k}),:);if ~isempty(z),y(k)=z.MeanDelta(1);lo(k)=z.CI95_Low(1);hi(k)=z.CI95_High(1);end,end
- h=errorbar(x,y,y-lo,hi-y,'o','LineWidth',1.4,'MarkerSize',7);fill_errorbar_marker(h);yline(0,'k--');set(gca,'XTick',x,'XTickLabel',task_display_labels(tt));ylabel(sprintf('%s from %s',char(916),refLab),'FontSize',30);xlabel('Condition','FontSize',30);title(labs{m},'FontSize',15,'FontWeight','bold');
-end
-end
-
-function plot_m1m2_similarity(S,T,tasks)
-tl=tiledlayout(2,2,'TileSpacing','none','Padding','compact');title(tl,'M1/M2 similarity of within-brain functional-network fingerprints','FontWeight','bold');
-metrics={'CosineSimilarity','SpearmanEdgeSimilarity','NormalizedEuclideanDistance'};labs={'Cosine similarity','Spearman similarity of 10 edges','Normalized Euclidean distance'};
-for m=1:3
- nexttile;hold on;box on;grid on;mu=nan(1,numel(tasks));se=mu;
- for k=1:numel(tasks),x=S.(metrics{m})(strcmp(S.Task,tasks{k}));x=x(isfinite(x));if ~isempty(x),mu(k)=mean(x);se(k)=std(x)/sqrt(numel(x));end,end
- errorbar(1:numel(tasks),mu,se,'o-','LineWidth',1.4);set(gca,'XTick',1:numel(tasks),'XTickLabel',task_display_labels(tasks));title(labs{m});xlabel('Condition');
-end
-nexttile; axis off;
-end
-
-
-function R=build_network_reconfiguration(P,t0,tasks,G)
-R=table(); if isempty(P),return;end
-subs=unique(P.Subject,'stable'); pp=canonical_functional_pairs(G);
-for s=1:numel(subs)
-    q0=P(strcmp(P.Subject,subs{s}) & strcmp(P.Task,t0),:);
-    if isempty(q0),continue;end
-    v0=edge_vector_from_pair_table(q0,pp);
-    for k=1:numel(tasks)
-        tk=tasks{k}; if strcmp(tk,t0),continue;end
-        q1=P(strcmp(P.Subject,subs{s}) & strcmp(P.Task,tk),:);
-        if isempty(q1),continue;end
-        v1=edge_vector_from_pair_table(q1,pp);
-        ok=isfinite(v0)&isfinite(v1);
-        if sum(ok)<3,continue;end
-        a=v0(ok); b=v1(ok);
-        eu=norm(b-a);
-        neu=eu/(norm(a)+norm(b)+eps);
-        mad=mean(abs(b-a),'omitnan');
-        cs=dot(a,b)/(norm(a)*norm(b)+eps);
-        rs=corr(a,b,'Type','Spearman','Rows','complete');
-        R=[R;table(q1.Dyad(1),q1.Participant(1),q1.Subject(1),{t0},{tk},sum(ok),eu,neu,mad,cs,rs, ...
-          'VariableNames',{'Dyad','Participant','Subject','Baseline','Task','NMatchedEdges','EuclideanReconfiguration','NormalizedReconfiguration','MeanAbsEdgeChange','CosineToReference','SpearmanToReference'})]; %#ok<AGROW>
-    end
-end
-end
-
-function v=edge_vector_from_pair_table(Q,pp)
-v=nan(size(pp,1),1);
-for p=1:size(pp,1)
-    pn=[pp{p,1} '--' pp{p,2}];
-    z=Q(strcmp(Q.Pair,pn),:);
-    if ~isempty(z),v(p)=mean(z.AbsCS,'omitnan');end
-end
-end
-
-function S=summarize_network_reconfiguration(R,tasks)
-S=table(); if isempty(R),return;end
-if ismember('Baseline',R.Properties.VariableNames),ref=R.Baseline{1};else,ref='T00';end
-tt=tasks(~strcmp(tasks,ref)); metrics={'NormalizedReconfiguration','MeanAbsEdgeChange','CosineToReference','SpearmanToReference'};
-for m=1:numel(metrics)
- for k=1:numel(tt)
-  x=R.(metrics{m})(strcmp(R.Task,tt{k}));x=x(isfinite(x));if isempty(x),continue;end
-  n=numel(x);mu=mean(x);med=median(x);se=std(x)/sqrt(n);[lo,hi]=simple_boot_ci(x,2000);
-  S=[S;table({ref},metrics(m),tt(k),n,mu,med,se,lo,hi,'VariableNames',{'Baseline','Metric','Task','N','Mean','Median','SEM','CI95_Low','CI95_High'})]; %#ok<AGROW>
- end
-end
-end
-
-function [lo,hi]=simple_boot_ci(x,B)
-x=x(:); n=numel(x);
-if n<2,lo=NaN;hi=NaN;return;end
-z=nan(B,1);
-for b=1:B
-    ii=randi(n,n,1); z(b)=mean(x(ii),'omitnan');
-end
-z=sort(z); lo=z(max(1,round(.025*B))); hi=z(min(B,round(.975*B)));
-end
-
-function plot_t0_change_networks_v17(S,C,tasks,G)
-ref=C.Baseline{find(~cellfun(@isempty,C.Baseline),1)}; wantedTasks=tasks(~strcmp(tasks,ref));
-tl=tiledlayout(2,ceil(numel(wantedTasks)/2),'TileSpacing','none','Padding','compact');
-title(tl,'Weighted functional-network change relative to Rest','FontWeight','bold','FontSize',18);
-th=linspace(pi/2,pi/2+2*pi,numel(G)+1); th(end)=[]; xy=[cos(th(:)) sin(th(:))]; maxD=.30;
-for k=1:numel(wantedTasks)
- tk=wantedTasks{k}; ax=nexttile(k); hold(ax,'on'); axis(ax,'equal'); axis(ax,'off');
- for i=1:numel(G)-1
-  for j=i+1:numel(G)
-   pn=[G{i} '--' G{j}]; a=S(strcmp(S.Pair,pn)&strcmp(S.Task,tk),:); if isempty(a)||~isfinite(a.MeanDelta(1)),continue;end
-   d=a.MeanDelta(1); lw=.35+7.65*(min(abs(d),maxD)/maxD); if d<0,col=[.88 .08 .08];else,col=[0 0 0];end
-   cRow=C(strcmp(C.Pair,pn)&strcmp(C.Task,tk),:); isSig=false;
-   if ~isempty(cRow)
-    if ismember('SignificantFDR',C.Properties.VariableNames),isSig=logical(cRow.SignificantFDR(1));
-    elseif ismember('Q_FDR',C.Properties.VariableNames)&&isfinite(cRow.Q_FDR(1)),isSig=cRow.Q_FDR(1)<.05;end
-   end
-   plot(ax,xy([i j],1),xy([i j],2),'-','LineWidth',lw,'Color',col);
-   mid=mean(xy([i j],:),1); if abs(xy(i,1)-xy(j,1))<.15,mid(2)=mid(2)+.22;elseif abs(xy(i,2)-xy(j,2))<.15,mid(1)=mid(1)+.28;end
-   text(ax,mid(1),mid(2),sprintf('%.2f',d), ...
-       'HorizontalAlignment','center','FontSize',22,'BackgroundColor','w','Margin',.5,'Interpreter','none');
-   if isSig
-       text(ax,mid(1)+.07,mid(2)+.05,'*','HorizontalAlignment','left','VerticalAlignment','bottom', ...
-           'FontSize',22,'FontWeight','bold','Interpreter','none');
-   end
-  end
- end
- scatter(ax,xy(:,1),xy(:,2),95,'filled','MarkerFaceColor',[0.95 0.05 0.50],'MarkerEdgeColor','k','Tag','KMNetworkNode');
- for i=1:numel(G)
-  p=1.19*xy(i,:); if abs(xy(i,2))<.20,p(2)=p(2)+.12;end
-  text(ax,p(1),p(2),short_one(G{i}),'HorizontalAlignment','center','FontWeight','bold','FontSize',24);
- end
- title(ax,sprintf('%s - Rest',task_display_label(tk)),'FontSize',20,'FontWeight','bold'); xlim(ax,[-1.55 1.72]); ylim(ax,[-1.55 1.55]);
- % One shared scale only, at the right of the top-right panel.
- if k==3, add_vertical_thickness_key(ax,[0 .10 .20 .30],maxD,'|\DeltaCS|',[1.30 .82]); end
-end
-end
-
-function plot_network_reconfiguration_v17(R,S,tasks)
-if ismember('Baseline',R.Properties.VariableNames),ref=R.Baseline{1};else,ref='T00';end;refLab=task_display_label(ref);tt=tasks(~strcmp(tasks,ref));
-tl=tiledlayout(1,3,'TileSpacing','loose','Padding','compact');title(tl,sprintf('Whole-network reconfiguration away from %s',refLab),'FontWeight','bold','FontSize',18);
-mets={'NormalizedReconfiguration','MeanAbsEdgeChange','CosineToReference'};labs={sprintf('Normalized network distance from %s',refLab),sprintf('Mean absolute edge change from %s',refLab),sprintf('Cosine similarity to %s',refLab)};
-for m=1:3
- nexttile;hold on;box on;grid on;mu=nan(1,numel(tt));se=mu;
- for k=1:numel(tt),x=R.(mets{m})(strcmp(R.Task,tt{k}));x=x(isfinite(x));if ~isempty(x),mu(k)=mean(x);se(k)=std(x)/sqrt(numel(x));end,end
- h=errorbar(1:numel(tt),mu,se,'o','LineWidth',1.4,'MarkerSize',7);fill_errorbar_marker(h);set(gca,'XTick',1:numel(tt),'XTickLabel',task_display_labels(tt));title(labs{m},'FontSize',15,'FontWeight','bold');xlabel('Condition','FontSize',30);
-end
-end
-
-function plot_m1m2_similarity_v17(S,T,tasks,t0)
-tl=tiledlayout(1,3,'TileSpacing','loose','Padding','compact');
-title(tl,'Dyadic convergence of M1/M2 within-brain functional-network fingerprints','FontWeight','bold','FontSize',18);
-metrics={'CosineSimilarity','SpearmanEdgeSimilarity','NormalizedEuclideanDistance'};
-labs={'Cosine similarity','Spearman similarity of 10 edges','Normalized Euclidean distance'};
-for m=1:3
-    nexttile; hold on; box on; grid on;
-    mu=nan(1,numel(tasks)); se=mu;
-    for k=1:numel(tasks)
-        x=S.(metrics{m})(strcmp(S.Task,tasks{k})); x=x(isfinite(x));
-        if ~isempty(x),mu(k)=mean(x);se(k)=std(x)/sqrt(numel(x));end
-    end
-    h=errorbar(1:numel(tasks),mu,se,'o','LineWidth',1.5,'MarkerSize',7);fill_errorbar_marker(h);
-    set(gca,'XTick',1:numel(tasks),'XTickLabel',task_display_labels(tasks));
-    title(labs{m},'FontSize',15,'FontWeight','bold'); xlabel('Condition','FontSize',30);
-    ylabel(labs{m},'FontSize',46);
-
-    % Put reference-based q/effect-size information above every non-reference condition.
-    yl=ylim; yr=max(eps,yl(2)-yl(1));
-    for k=1:numel(tasks)
-        if strcmp(tasks{k},t0), continue; end
-        z=T(strcmp(T.Metric,metrics{m})&strcmp(T.Task,tasks{k}),:);
-        if isempty(z),continue;end
-        if ~z.SignificantFDR(1),continue;end
-        yy=mu(k)+se(k)+(.045 + .055*mod(k,2))*yr;
-        text(k,yy,sprintf('%+.3f',z.MeanDelta(1)), ...
-            'HorizontalAlignment','center','FontSize',20,'FontWeight','bold','Interpreter','none');
-        text(k+.08,yy+.012*yr,'*','HorizontalAlignment','left','VerticalAlignment','bottom', ...
-            'FontSize',20,'FontWeight','bold','Interpreter','none');
-    end
-end
-end
-
-
-function standardize_supplement_figure(figHandle)
-% Uniform typography for ALL Supplement figures.
-% Reference style: the four heat-map panels at the top of Supplement page 2.
-% Use absolute sizes rather than multiplicative scaling so figures created by
-% different plotting functions end with the same visual hierarchy.
-if isempty(figHandle) || ~isgraphics(figHandle), return; end
-
-% Axes: same tick/label hierarchy everywhere. Single-panel figures use the
-% common 18-pt figure title; multi-panel axes use compact 10-pt panel titles.
-axs=findall(figHandle,'Type','axes');
-% Exclude invisible helper axes (e.g., network thickness keys) from panel count.
-visMask=false(size(axs));
-for jj=1:numel(axs), try, visMask(jj)=strcmpi(axs(jj).Visible,'on'); catch, end, end
-nDataAxes=sum(visMask);
-isDiag911 = isappdata(figHandle,'KM_DiagnosticPages9to11') && getappdata(figHandle,'KM_DiagnosticPages9to11');
-doubleAxisLabels = isappdata(figHandle,'KM_DoubleAxisLabelSize') && getappdata(figHandle,'KM_DoubleAxisLabelSize');
-firstPageDoubleAgain = isappdata(figHandle,'KM_FirstPageDoubleAgain') && getappdata(figHandle,'KM_FirstPageDoubleAgain');
-axisLabelFS = 15.6; % 1.2x previous 13-pt axis labels
-for ii=1:numel(axs)
-    try
-        if isDiag911
-            axs(ii).FontSize=13.2;
-        else
-            axs(ii).FontSize=13.2;
-        end
-        axs(ii).LineWidth=0.8;
-        if isprop(axs(ii),'Title') && isgraphics(axs(ii).Title)
-            if isDiag911
-                axs(ii).Title.FontSize=16.8;
-            else
-                axs(ii).Title.FontSize=16.8;
-            end
-            axs(ii).Title.FontWeight='bold';
-        end
-        if isprop(axs(ii),'XLabel') && isgraphics(axs(ii).XLabel)
-            axs(ii).XLabel.FontSize=axisLabelFS;
-            axs(ii).XLabel.FontWeight='normal';
-        end
-        if isprop(axs(ii),'YLabel') && isgraphics(axs(ii).YLabel)
-            axs(ii).YLabel.FontSize=axisLabelFS;
-            axs(ii).YLabel.FontWeight='normal';
-        end
-        if isprop(axs(ii),'ZLabel') && isgraphics(axs(ii).ZLabel)
-            axs(ii).ZLabel.FontSize=15.6;
-            axs(ii).ZLabel.FontWeight='normal';
-        end
-    catch
-    end
-end
-
-% Tiled-layout / figure-level titles: slightly above panel titles.
-txt=findall(figHandle,'Type','text');
-for ii=1:numel(txt)
-    try
-        str=string(txt(ii).String);
-        % Preserve small numeric annotations inside heatmaps/networks.
-        if txt(ii).Parent==figHandle
-            txt(ii).FontSize=14;
-        elseif txt(ii).FontSize>18
-            txt(ii).FontSize=14;
-        end
-        if contains(str,'within-subject','IgnoreCase',true) || ...
-           contains(str,'across trials','IgnoreCase',true) || ...
-           contains(str,'distribution','IgnoreCase',true) || ...
-           contains(str,'histograms','IgnoreCase',true)
-            txt(ii).FontSize=14;
-        end
-    catch
-    end
-end
-
-% Legends and colorbars use the same readable supporting-text size.
-legs=findall(figHandle,'Type','legend');
-for ii=1:numel(legs), try, legs(ii).FontSize=13.2; catch, end, end
-cbs=findall(figHandle,'Type','colorbar');
-for ii=1:numel(cbs), try, cbs(ii).FontSize=12; catch, end, end
-
-force_network_node_pink(figHandle);
-if isappdata(figHandle,'KM_CoherentQCStyle') && getappdata(figHandle,'KM_CoherentQCStyle')
-    frontal14_apply_coherent_qc_style(figHandle);
-end
-drawnow;
-% Mark as already publication-formatted so later export helpers do not scale it.
-setappdata(figHandle,'PublicationTypographyApplied',true);
-setappdata(figHandle,'KM_FontScaleApplied',true);
-end
-
-
-function scale_figure_fonts(figHandle, scaleFactor)
-% Scale all figure text-bearing objects by a multiplicative factor.
-% Used for Supplement pages 2-7 only; 1/1.3 reverses the prior oversizing.
-objs=findall(figHandle,'-property','FontSize');
-for jj=1:numel(objs)
-    try
-        fs=objs(jj).FontSize;
-        if isnumeric(fs) && isscalar(fs) && isfinite(fs)
-            objs(jj).FontSize=max(1,fs*scaleFactor);
-        end
-    catch
-        % Some graphics objects expose FontSize but do not permit assignment.
-    end
-end
-end
-
-
-function out=task_display_label(task)
-% Human-readable task label for figures; raw T-codes remain in tables/files.
-t=char(string(task));
-switch t
-    case 'T00', out='Rest';
-    case 'T01', out='Coord';
-    case 'T02', out='C&R';
-    case 'T03', out='Fam';
-    case 'T04', out='Unfam';
-    case 'T05', out='Imp';
-    case 'T06', out='Listen';
-    otherwise, out=t;
-end
-end
-
-function out=task_display_labels(tasks)
-cc=cellstr(string(tasks)); out=cell(size(cc));
-for ii=1:numel(cc), out{ii}=task_display_label(cc{ii}); end
-end
-
-function out=display_group_name(g)
-g=char(string(g));
-switch g
-    case 'Frontal-Executive', out='Frontal-Executive';
-    case 'Parietal', out='Parietal';
-    otherwise, out=g;
-end
-end
-
-function shrink_colorbar_height(cb,fraction)
-% Shorten a vertical colorbar while preserving its vertical center.
-try
-    drawnow;
-    p=cb.Position;
-    newH=p(4)*fraction;
-    p(2)=p(2)+(p(4)-newH)/2;
-    p(4)=newH;
-    cb.Position=p;
-catch
-end
-end
-
-function apply_publication_typography_once(figHandle,scaleFactor)
-    % Prevent accidental repeated scaling when one figure is exported in
-    if isempty(figHandle) || ~isgraphics(figHandle), return; end
-    if isappdata(figHandle,'PublicationTypographyApplied'), return; end
-    if abs(scaleFactor-1.0) > 1e-12
-        apply_publication_typography(figHandle,scaleFactor);
-    end
-    setappdata(figHandle,'PublicationTypographyApplied',true);
-end
-
-
-function apply_publication_typography(figHandle,scaleFactor)
-% Scale ALL visible typography in a completed figure exactly once.
-% This includes axes ticks, labels, titles, legends, colorbars, annotations,
-% and free text. It is applied after plotting so explicit FontSize settings
-% are scaled as well as inherited defaults.
-if isempty(figHandle) || ~isgraphics(figHandle), return; end
-if isappdata(figHandle,'KM_FontScaleApplied') && getappdata(figHandle,'KM_FontScaleApplied'), return; end
-objs=findall(figHandle,'-property','FontSize');
-for ii=1:numel(objs)
-    try
-        fs=objs(ii).FontSize;
-        if isnumeric(fs) && isscalar(fs) && isfinite(fs), objs(ii).FontSize=scaleFactor*fs; end
-    catch
-    end
-end
-setappdata(figHandle,'KM_FontScaleApplied',true);
-drawnow;
-end
-
-
-function fill_errorbar_marker(h)
-% Fill circular markers using the object's own line color.
-try
-    if isgraphics(h) && isprop(h,'Marker') && strcmp(h.Marker,'o')
-        h.MarkerFaceColor=h.Color;
-    end
-catch
-end
-end
-
-function fill_line_marker(h)
-% Fill circular markers on ordinary line objects using their own color.
-try
-    if isgraphics(h) && isprop(h,'Marker') && strcmp(h.Marker,'o')
-        h.MarkerFaceColor=h.Color;
-    end
-catch
-end
-end
-
-function fill_all_circle_markers(figHandle)
-if isempty(figHandle)||~isgraphics(figHandle),return;end
-objs=findall(figHandle,'-property','Marker');
-for ii=1:numel(objs)
-    try
-        if strcmp(objs(ii).Marker,'o') && isprop(objs(ii),'MarkerFaceColor')
-            if isprop(objs(ii),'Color')
-                objs(ii).MarkerFaceColor=objs(ii).Color;
-            elseif isprop(objs(ii),'CData')
-                objs(ii).MarkerFaceColor='flat';
-            end
-        end
-    catch
-    end
-end
-end
-
-
-function force_network_node_pink(figHandle)
-if isempty(figHandle) || ~isgraphics(figHandle), return; end
-nodes=findall(figHandle,'Tag','KMNetworkNode');
-for ii=1:numel(nodes)
-    try
-        nodes(ii).MarkerFaceColor=[0.95 0.05 0.50];
-        nodes(ii).MarkerEdgeColor='k';
-        if isprop(nodes(ii),'CData')
-            nodes(ii).CData=[0.95 0.05 0.50];
-        end
-    catch
-    end
-end
-drawnow;
-end
-
-function add_listen_right_margin(figHandle)
-% VISUAL ONLY: add an empty right-hand x-axis column after Listen, without
-% changing any data coordinates, tick locations, results, or statistics.
-% Run at every export point so MAIN/SUPPLEMENT and individual figure files
-% receive exactly the same spacing. Exclude heatmaps and non-task axes.
-axs=findall(figHandle,'Type','axes');
-for ii=1:numel(axs)
-    ax=axs(ii);
-    try
-        if ~strcmpi(ax.Visible,'on'), continue; end
-        if ~isempty(findall(ax,'Type','image')), continue; end
-        ticks=ax.XTick;
-        if isempty(ticks), continue; end
-        labs=cellstr(string(ax.XTickLabel));
-        if numel(labs)~=numel(ticks), continue; end
-        labs=strtrim(labs);
-        last=find(strcmpi(labs,'Listen'),1,'last');
-        if isempty(last) || last~=numel(ticks), continue; end
-        lastX=ticks(last);
-        if ~isfinite(lastX), continue; end
-        lim=xlim(ax);
-        % For the seven-condition plots, this yields xlim [0.45 7.75].
-        if numel(ticks)>1
-            step=median(diff(ticks));
-        else
-            step=1;
-        end
-        if ~isfinite(step)||step<=0, step=1; end
-        rightEdge=lastX+0.75*step;
-        if lim(2)<rightEdge, xlim(ax,[lim(1) rightEdge]); end
-    catch
-        % Nonstandard/legend axes must not prevent figure export.
-    end
-end
-end
-
-function append_pdf_page_v22(figHandle,pdfFile)
-% Guard against empty or extensionless paths before any exportgraphics call.
-if nargin<2 || isempty(pdfFile) || (isstring(pdfFile) && strlength(pdfFile)==0)
-    error('MUSIC_EEG:MissingPDFPath', ...
-        'append_pdf_page_v22 requires a nonempty PDF path with a filename.');
-end
-pdfFile=char(pdfFile);
-[~,~,pdfExt]=fileparts(pdfFile);
-if isempty(pdfExt),pdfFile=[pdfFile '.pdf'];end
-% Main and Supplement use the same absolute publication typography and filled-marker guard.
-standardize_supplement_figure(figHandle);
-fill_all_circle_markers(figHandle);
-force_network_node_pink(figHandle);
-add_listen_right_margin(figHandle);
-parent=fileparts(pdfFile);
-if ~exist(parent,'dir'), mkdir(parent); end
-music2_apply_paper_typography(figHandle);
-drawnow;
-% One vector PDF plus 600-dpi JPG per paper figure; combined PDFs are also appended.
-persistent pageCounts
-if isempty(pageCounts),pageCounts=containers.Map('KeyType','char','ValueType','double');end
-if isKey(pageCounts,pdfFile),pageCounts(pdfFile)=pageCounts(pdfFile)+1;
-else,pageCounts(pdfFile)=1;end
-[~,collection]=fileparts(pdfFile);
-base=fullfile(parent,sprintf('%s_%02d',collection,pageCounts(pdfFile)));
-% IMPORTANT: append to the combined PDF BEFORE exporting the same figure to
-% standalone files. Some MATLAB releases can invalidate complex tiled-layout
-% figure handles after repeated exportgraphics calls. This ordering avoids the
-% observed 'Input was not a valid graphics object' failure on the Append call.
-if exist(pdfFile,'file')==2
-    music2_apply_paper_typography(figHandle);
-   exportgraphics(figHandle,pdfFile,'ContentType','vector','Append',true);
-else
-    exportgraphics(figHandle,pdfFile,'ContentType','vector');
-end
-if ~isgraphics(figHandle)
-    error('FIGURE_HANDLE_INVALIDATED','Figure handle became invalid while creating combined PDF: %s',pdfFile);
-end
-exportgraphics(figHandle,[base '.pdf'],'ContentType','vector');
-if ~isgraphics(figHandle)
-    error('FIGURE_HANDLE_INVALIDATED','Figure handle became invalid after standalone PDF export: %s',[base '.pdf']);
-end
-exportgraphics(figHandle,[base '.jpg'],'Resolution',600);
-% Also place clean publication copies in dedicated format folders.
-if contains(upper(parent),[filesep 'MAIN'])
-    jpgDir=fullfile(parent,'JPG_600DPI'); vecDir=fullfile(parent,'VECTOR_PDF');
-else
-    jpgDir=fullfile(parent,'JPG_600DPI'); vecDir=fullfile(parent,'VECTOR_PDF');
-end
-if ~exist(jpgDir,'dir'),mkdir(jpgDir);end; if ~exist(vecDir,'dir'),mkdir(vecDir);end
-copyfile([base '.jpg'],fullfile(jpgDir,[sprintf('%s_%02d',collection,pageCounts(pdfFile)) '.jpg']));
-copyfile([base '.pdf'],fullfile(vecDir,[sprintf('%s_%02d',collection,pageCounts(pdfFile)) '.pdf']));
-if exist(pdfFile,'file')~=2
-    error('PDF_EXPORT_FAILED','PDF was not created: %s',pdfFile);
-end
-end
-
-%% ===== Frontal-14 manuscript reporting visualizations (descriptive) =====
-function plot_frontal14_coverage_qc(S,tasks,G)
-% Each cell: INCLUDED / ALL participant-condition files; group coverage
-% is not a measure of independent subjects or electrode quality.
-nt=numel(tasks);ng=numel(G);frac=nan(ng,nt);numer=zeros(ng,nt);denom=zeros(ng,nt);
-for g=1:ng
- for t=1:nt
-  r=S(strcmp(S.EEGGroup,G{g}) & strcmp(S.Task,tasks{t}),:);
-  if ~isempty(r) && r.NFiles(1)>0
-   numer(g,t)=r.NIncludedFiles(1);denom(g,t)=r.NFiles(1);
-   frac(g,t)=numer(g,t)/denom(g,t);
-  end
- end
-end
-imagesc(frac,[0 1]);colormap(gca,parula);cb=colorbar;cb.Label.String='Fraction meeting minimum coverage';
-set(gca,'XTick',1:nt,'XTickLabel',task_display_labels(tasks), ...
- 'YTick',1:ng,'YTickLabel',{'A (6 nominal)','F (14 nominal)','M (11 nominal)','V (20 nominal)'},'FontSize',17);
-xlabel('Condition');ylabel('Functional scalp group');
-title('Usable regional coverage by condition (included / available files)','FontWeight','bold');
-for g=1:ng
- for t=1:nt
-  if denom(g,t)>0
-   text(t,g,sprintf('%d/%d',numer(g,t),denom(g,t)), ...
-    'HorizontalAlignment','center','FontWeight','bold','FontSize',18, ...
-    'Color',ternary_fig_color(frac(g,t)<0.45));
-  end
- end
-end
-end
-
-function c=ternary_fig_color(darkBackground)
-if darkBackground,c=[1 1 1];else,c=[0 0 0];end
-end
-
-function plot_frontal14_matched_n(C,tasks,G)
-pp=canonical_functional_pairs(G);tt=tasks(~strcmp(tasks,'T00'));
-H=nan(size(pp,1),numel(tt));labs=cell(size(pp,1),1);
-for p=1:size(pp,1)
- pn=[pp{p,1} '--' pp{p,2}];labs{p}=[short_one(pp{p,1}) '-' short_one(pp{p,2})];
- for t=1:numel(tt)
-  r=C(strcmp(C.Pair,pn)&strcmp(C.Task,tt{t}),:);
-  if ~isempty(r),H(p,t)=r.NPaired(1);end
- end
-end
-imagesc(H,[0 max(1,max(H(:),[],'omitnan'))]);colormap(gca,parula);colorbar;
-set(gca,'XTick',1:numel(tt),'XTickLabel',task_display_labels(tt), ...
- 'YTick',1:numel(labs),'YTickLabel',labs,'FontSize',17);
-xlabel('Task versus Rest');ylabel('Functional connection');
-title('Matched participant-context records contributing to each paired edge test','FontWeight','bold');
-for p=1:size(H,1)
- for t=1:size(H,2)
-  if isfinite(H(p,t)),text(t,p,sprintf('%d',H(p,t)), ...
-   'HorizontalAlignment','center','FontSize',20,'FontWeight','bold','Color', ...
-   ternary_fig_color(H(p,t)<.45*max(H(:),[],'omitnan')));end
- end
-end
-end
-
-function plot_frontal14_edge_forest(C,tasks,G)
-% Display ALL 60 task-by-edge comparisons, not only selected discoveries.
-pp=canonical_functional_pairs(G);tt=tasks(~strcmp(tasks,'T00'));
-tl=tiledlayout(2,3,'TileSpacing','compact','Padding','compact');
-title(tl,'All paired connection changes from Rest: mean and 95% bootstrap CI','FontWeight','bold');
-for t=1:numel(tt)
- ax=nexttile;hold(ax,'on');box(ax,'on');grid(ax,'on');xline(ax,0,'k--');
- for p=1:size(pp,1)
-  pn=[pp{p,1} '--' pp{p,2}];r=C(strcmp(C.Pair,pn)&strcmp(C.Task,tt{t}),:);
-  if isempty(r)||~isfinite(r.MeanDelta(1)),continue;end
-  x=r.MeanDelta(1);lo=r.CI95_Low(1);hi=r.CI95_High(1);
-  if r.SignificantFDR(1),clr=[.10 .35 .75];else,clr=[.45 .45 .45];end
-  if all(isfinite([lo hi])),plot(ax,[lo hi],[p p],'-','Color',clr,'LineWidth',2);end
-  plot(ax,x,p,'o','MarkerFaceColor',clr,'MarkerEdgeColor',clr,'MarkerSize',7);
-  text(ax,.285,p,sprintf('n=%d%s',r.NPaired(1),ternary_star(r.SignificantFDR(1))), ...
-   'FontSize',12,'VerticalAlignment','middle');
- end
- set(ax,'YTick',1:size(pp,1),'YTickLabel',arrayfun(@(p) ...
-  [short_one(pp{p,1}) '-' short_one(pp{p,2})],(1:size(pp,1))','UniformOutput',false), ...
-  'YDir','reverse','FontSize',14);
- xlim(ax,[-.30 .38]);ylim(ax,[.5 size(pp,1)+.5]);
- title(ax,task_display_label(tt{t}));xlabel(ax,'Mean change in |CS|');
-end
-end
-
-function s=ternary_star(tf)
-if tf,s=' *';else,s='';end
-end
-
-function plot_frontal14_paired_global(B,C,t0,tasks)
-% Paired points show participant-context records, not independent dyads.
-metrics={'MeanAbsBrainCS','MeanBrainNetworkCoord'};
-labs={'Global mean |CS|','Dynamic network coordination'};
-% Find actual task IDs using labels, not assumed numeric ordering.
-tt={};for k=1:numel(tasks)
- name=lower(task_display_label(tasks{k}));
- if ~strcmp(tasks{k},t0) && (contains(name,'call')||contains(name,'c&r')||contains(name,'imp'))
-  tt{end+1}=tasks{k}; %#ok<AGROW>
- end
-end
-if isempty(tt),tt=tasks(~strcmp(tasks,t0));end
-nrow=numel(metrics);ncol=numel(tt);
-tl=tiledlayout(nrow,ncol,'TileSpacing','compact','Padding','compact');
-title(tl,'Matched participant-context changes relative to Rest','FontWeight','bold');
-for m=1:nrow
- for k=1:ncol
-  ax=nexttile;hold(ax,'on');box(ax,'on');grid(ax,'on');
-  [a,b]=pairvals(B,t0,tt{k},metrics{m});
-  for i=1:numel(a)
-   plot(ax,[1 2],[a(i) b(i)],'-o','Color',[.68 .68 .68], ...
-    'MarkerSize',4,'MarkerFaceColor',[.68 .68 .68]);
-  end
-  if ~isempty(a),plot(ax,[1 2],[mean(a) mean(b)],'-o', ...
-   'LineWidth',2.5,'MarkerSize',8,'Color',[.05 .30 .75], ...
-   'MarkerFaceColor',[.05 .30 .75]);end
-  set(ax,'XTick',[1 2],'XTickLabel',{'Rest',task_display_label(tt{k})},'FontSize',14);
-  xlim(ax,[.75 2.25]);ylabel(ax,labs{m});
-  metric={'GlobalAbsCS','DynamicNetworkCoord'};r=C(strcmp(C.Metric,metric{m})&strcmp(C.Task,tt{k}),:);
-  if ~isempty(r),title(ax,sprintf('%s: n=%d, q=%.3g',task_display_label(tt{k}),r.NPaired(1),r.Q_FDR(1)));end
- end
-end
-end
-
-function plot_frontal14_paired_dyads(S,C,t0,task)
-% Only the eight (or other actual count) dyads with both conditions.
-metric='NormalizedEuclideanDistance';
-if ~any(strcmp(S.Task,task))
- candidates=unique(S.Task,'stable');
- for k=1:numel(candidates)
-  nm=lower(task_display_label(candidates{k}));
-  if contains(nm,'call')||contains(nm,'c&r'),task=candidates{k};break;end
- end
-end
-ids=intersect(unique(S.Dyad(strcmp(S.Task,t0)),'stable'), ...
- unique(S.Dyad(strcmp(S.Task,task)),'stable'),'stable');
-a=[];b=[];kept={};
-for i=1:numel(ids)
- r0=S(strcmp(S.Dyad,ids{i})&strcmp(S.Task,t0),:);
- r1=S(strcmp(S.Dyad,ids{i})&strcmp(S.Task,task),:);
- x=r0.(metric);y=r1.(metric);x=x(isfinite(x));y=y(isfinite(y));
- if ~isempty(x)&&~isempty(y),a(end+1)=mean(x);b(end+1)=mean(y);kept{end+1}=ids{i};end %#ok<AGROW>
-end
-hold on;box on;grid on;
-for i=1:numel(a)
- plot([1 2],[a(i) b(i)],'-o','Color',[.55 .55 .55], ...
-  'MarkerFaceColor',[.55 .55 .55],'MarkerSize',6,'LineWidth',1.4);
- text(2.05,b(i),kept{i},'FontSize',12,'Interpreter','none');
-end
-if ~isempty(a),plot([1 2],[mean(a) mean(b)],'-o','Color',[.05 .30 .75], ...
- 'LineWidth',3,'MarkerSize',10,'MarkerFaceColor',[.05 .30 .75]);end
-set(gca,'XTick',[1 2],'XTickLabel',{'Rest',task_display_label(task)},'FontSize',17);
-xlim([.7 2.55]);ylabel('Normalized distance between partners'' within-brain networks');
-r=C(strcmp(C.Metric,metric)&strcmp(C.Task,task),:);
-if ~isempty(r)
- title(sprintf('Dyadic network-fingerprint distance: n=%d dyads, q=%.3g', ...
-  r.NPairedDyads(1),r.Q_FDR(1)),'FontWeight','bold');
-else
- title('Dyadic network-fingerprint distance','FontWeight','bold');
-end
-end
-
-
-function [R,S] = build_common_edge_global_sensitivity(P,t0,tasks,G)
-% Participant-context paired global |CS| using the identical set of edges in
-% Rest and task. This directly tests whether primary global effects survive
-% when network composition is held fixed within each paired contrast.
-R=table(); S=table(); if isempty(P),return;end
-pp=canonical_functional_pairs(G); subs=unique(P.Subject,'stable');
-for i=1:numel(subs)
- q0=P(strcmp(P.Subject,subs{i})&strcmp(P.Task,t0),:); if isempty(q0),continue;end
- v0=edge_vector_from_pair_table(q0,pp);
- for k=1:numel(tasks)
-  tk=tasks{k}; if strcmp(tk,t0),continue;end
-  q1=P(strcmp(P.Subject,subs{i})&strcmp(P.Task,tk),:); if isempty(q1),continue;end
-  v1=edge_vector_from_pair_table(q1,pp); ok=isfinite(v0)&isfinite(v1); n=sum(ok);
-  if n<3,continue;end
-  a=mean(v0(ok),'omitnan'); b=mean(v1(ok),'omitnan');
-  R=[R;table(q1.Dyad(1),q1.Participant(1),q1.Subject(1),{t0},{tk},n,a,b,b-a,n==size(pp,1), ...
-    'VariableNames',{'Dyad','Participant','Subject','Baseline','Task','NCommonEdges','RestMeanAbsCS','TaskMeanAbsCS','Delta','AllEdges'})]; %#ok<AGROW>
- end
-end
-S=summarize_sensitivity_rows(R,'Delta','CommonEdges');
-% Also report the stricter complete-network subset as a separate sensitivity family.
-R6=R(R.AllEdges,:); S6=summarize_sensitivity_rows(R6,'Delta','AllEdges');
-S=[S;S6];
-end
-
-function [R,S] = build_fmv_global_sensitivity(P,t0,tasks,G)
-% Global sensitivity based on all six non-auditory F/M/P/O edges. These edges do not
-% depend on Auditory coverage and therefore hold network composition fixed.
-R=table();S=table(); if isempty(P),return;end
-wanted={'Frontal-Executive--Sensorimotor','Frontal-Executive--Parietal','Frontal-Executive--Occipital', ...
-        'Sensorimotor--Parietal','Sensorimotor--Occipital','Parietal--Occipital'};
-nWanted=numel(wanted);
-if ~all(ismember(wanted,unique(P.Pair)))
- warning('Non-auditory sensitivity: not all configured F/M/P/O pairs are present.');
-end
-subs=unique(P.Subject,'stable');
-for i=1:numel(subs)
- for k=1:numel(tasks)
-  tk=tasks{k};if strcmp(tk,t0),continue;end
-  q0=P(strcmp(P.Subject,subs{i})&strcmp(P.Task,t0)&ismember(P.Pair,wanted),:);
-  q1=P(strcmp(P.Subject,subs{i})&strcmp(P.Task,tk)&ismember(P.Pair,wanted),:);
-  if numel(unique(q0.Pair))~=nWanted || numel(unique(q1.Pair))~=nWanted,continue;end
-  a=mean(q0.AbsCS,'omitnan');b=mean(q1.AbsCS,'omitnan');
-  R=[R;table(q1.Dyad(1),q1.Participant(1),q1.Subject(1),{t0},{tk},nWanted,a,b,b-a, ...
-    'VariableNames',{'Dyad','Participant','Subject','Baseline','Task','NEdges','RestMeanAbsCS','TaskMeanAbsCS','Delta'})]; %#ok<AGROW>
- end
-end
-S=summarize_sensitivity_rows(R,'Delta','NonAuditoryEdges');
-end
-
-function S=summarize_sensitivity_rows(R,deltaVar,label)
-S=table();if isempty(R),return;end
-tasks=unique(R.Task,'stable');
-for k=1:numel(tasks)
- q=R(strcmp(R.Task,tasks{k}),:); d=q.(deltaVar); d=d(isfinite(d));
- if isempty(d),continue;end
- a=zeros(size(d));b=d;[p,rb,md,mn,lo,hi]=dstat(a,b);
- S=[S;table({label},tasks(k),numel(d),mn,md,lo,hi,p,rb, ...
-  'VariableNames',{'Sensitivity','Task','NPaired','MeanDelta','MedianDelta','CI95_Low','CI95_High','P_Wilcoxon','RankBiserial'})]; %#ok<AGROW>
-end
-if ~isempty(S)
- S.Q_FDR=bh_fdr_local(S.P_Wilcoxon); S.SignificantFDR=S.Q_FDR<.05;
-end
-end
-
-function [R,S] = build_dyad_common_edge_sensitivity(P,t0,tasks,G)
-% For each dyad/task, Rest and task partner distances are calculated on the
-% same edge set shared by M1 and M2 in BOTH conditions.
-R=table();S=table();if isempty(P),return;end
-pp=canonical_functional_pairs(G);dyads=unique(P.Dyad,'stable');
-for d=1:numel(dyads)
- q0=P(strcmp(P.Dyad,dyads{d})&strcmp(P.Task,t0),:);
- if isempty(q0),continue;end
- r1=edge_vector_from_pair_table(q0(strcmpi(q0.Participant,'M1'),:),pp);
- r2=edge_vector_from_pair_table(q0(strcmpi(q0.Participant,'M2'),:),pp);
- for k=1:numel(tasks)
-  tk=tasks{k};if strcmp(tk,t0),continue;end
-  q1=P(strcmp(P.Dyad,dyads{d})&strcmp(P.Task,tk),:);if isempty(q1),continue;end
-  t1=edge_vector_from_pair_table(q1(strcmpi(q1.Participant,'M1'),:),pp);
-  t2=edge_vector_from_pair_table(q1(strcmpi(q1.Participant,'M2'),:),pp);
-  ok=isfinite(r1)&isfinite(r2)&isfinite(t1)&isfinite(t2);n=sum(ok);if n<3,continue;end
-  a=r1(ok);b=r2(ok);c=t1(ok);e=t2(ok);
-  d0=norm(a-b)/(norm(a)+norm(b)+eps); d1=norm(c-e)/(norm(c)+norm(e)+eps);
-  m0=mean(abs(a-b),'omitnan'); m1=mean(abs(c-e),'omitnan');
-  R=[R;table(dyads(d),{t0},{tk},n,d0,d1,d1-d0,m0,m1,m1-m0,n==size(pp,1), ...
-   'VariableNames',{'Dyad','Baseline','Task','NCommonEdgesAcrossBothConditions','RestNormalizedDistance','TaskNormalizedDistance','DeltaNormalizedDistance','RestMeanAbsEdgeDifference','TaskMeanAbsEdgeDifference','DeltaMeanAbsEdgeDifference','AllEdges'})]; %#ok<AGROW>
- end
-end
-metrics={'DeltaNormalizedDistance','DeltaMeanAbsEdgeDifference'};labels={'NormalizedEuclideanDistance','MeanAbsEdgeDifference'};
-for m=1:numel(metrics)
- tasks2=unique(R.Task,'stable');
- for k=1:numel(tasks2)
-  q=R(strcmp(R.Task,tasks2{k}),:);d=q.(metrics{m});d=d(isfinite(d));if isempty(d),continue;end
-  [p,rb,md,mn,lo,hi]=dstat(zeros(size(d)),d);
-  S=[S;table(labels(m),tasks2(k),numel(d),mn,md,lo,hi,p,rb, ...
-   'VariableNames',{'Metric','Task','NPairedDyads','MeanDelta','MedianDelta','CI95_Low','CI95_High','P_Wilcoxon','RankBiserial'})]; %#ok<AGROW>
- end
-end
-if ~isempty(S)
- S.Q_FDR=nan(height(S),1);S.SignificantFDR=false(height(S),1);
- for u=unique(S.Metric,'stable')'
-  ix=strcmp(S.Metric,u{1});S.Q_FDR(ix)=bh_fdr_local(S.P_Wilcoxon(ix));
- end
- S.SignificantFDR=S.Q_FDR<.05;
-end
-end
-
-function write_reviewer_qc_notes(folder,A,C,F,D)
-p=fullfile(folder,'REVIEWER_QC_README.txt');fid=fopen(p,'w');if fid<0,return;end
-fprintf(fid,'FIVE-NODE MUSIC-FUNCTIONAL REVIEWER-QC ANALYSIS\n\n');
-fprintf(fid,'S9/S10 distributions are generated from one orientation of the ten unique EEG edges only.\n');
-fprintf(fid,'The unique-edge audit hard-stops if duplicate Subject-Task-Pair rows or more edges than allowed by the configured network are detected.\n');
-fprintf(fid,'Global same-edge sensitivity recomputes Rest/task means on the identical edge intersection for each context.\n');
-fprintf(fid,'Non-auditory sensitivity uses all six F/M/P/O edges, eliminating dependence on Auditory coverage.\n');
-fprintf(fid,'Dyadic same-edge sensitivity uses the identical edge set shared by both partners in Rest and task.\n');
-fprintf(fid,'Repeated musician VERIFIED as D02_M2 = D09_M1. Code runs both single-context exclusions, a unique-participant-collapsed analysis, and dyad-level identity sensitivities.\n\n');
-fprintf(fid,'Unique-edge rows: %d participant-context/task records.\n',height(A));
-if ~isempty(C),fprintf(fid,'Common-edge global sensitivity rows: %d summary contrasts.\n',height(C));end
-if ~isempty(F),fprintf(fid,'Non-auditory global sensitivity rows: %d summary contrasts.\n',height(F));end
-if ~isempty(D),fprintf(fid,'Dyadic same-edge sensitivity rows: %d summary contrasts.\n',height(D));end
-fclose(fid);
-end
-
-function plot_reviewer_global_sensitivities(primary,C,F,tasks)
-% Four panels: primary global, same-edge global, all-edge complete-network subset, and
-% F/M/P/O-only global. Together these isolate edge-composition/coverage effects.
-tl=tiledlayout(2,2,'TileSpacing','compact','Padding','compact');
-title(tl,'Reviewer robustness: global coordination under fixed edge composition','FontWeight','bold');
-nexttile;plot_sensitivity_panel_from_primary(primary,'GlobalAbsCS','Primary global |CS|');
-nexttile;plot_sensitivity_panel(C,'CommonEdges','Same edges in Rest and task');
-nexttile;plot_sensitivity_panel(C,'AllEdges','All-10-edge matched subset');
-nexttile;plot_sensitivity_panel(F,'NonAuditoryEdges','F/M/P/O-only (6 fixed edges)');
-end
-
-function plot_sensitivity_panel_from_primary(T,metric,ttl)
-Q=T(strcmp(T.Metric,metric),:);x=1:height(Q);hold on;box on;grid on;yline(0,'k--');
-if isempty(Q),title(ttl);return;end
-lo=Q.MeanDelta-Q.CI95_Low;hi=Q.CI95_High-Q.MeanDelta;errorbar(x,Q.MeanDelta,lo,hi,'o','LineWidth',1.4,'MarkerSize',7);
-set(gca,'XTick',x,'XTickLabel',task_display_labels(Q.Task));xtickangle(25);ylabel('\Delta mean |CS|');title(ttl);
-for i=1:height(Q),if Q.SignificantFDR(i),text(i,Q.CI95_High(i),'*','HorizontalAlignment','center','VerticalAlignment','bottom','FontSize',20,'FontWeight','bold');end,end
-end
-
-function plot_sensitivity_panel(T,sens,ttl)
-Q=T(strcmp(T.Sensitivity,sens),:);x=1:height(Q);hold on;box on;grid on;yline(0,'k--');
-if isempty(Q),title(ttl);return;end
-lo=Q.MeanDelta-Q.CI95_Low;hi=Q.CI95_High-Q.MeanDelta;errorbar(x,Q.MeanDelta,lo,hi,'o','LineWidth',1.4,'MarkerSize',7);
-set(gca,'XTick',x,'XTickLabel',task_display_labels(Q.Task));xtickangle(25);ylabel('\Delta mean |CS|');title(ttl);
-for i=1:height(Q),if Q.SignificantFDR(i),text(i,Q.CI95_High(i),'*','HorizontalAlignment','center','VerticalAlignment','bottom','FontSize',20,'FontWeight','bold');end,end
-end
-
-function plot_unique_eeg_edge_audit(A,tasks)
-% A complete five-node network contains 10 unique undirected EEG edges.
-mu=nan(1,numel(tasks));nAll=nan(1,numel(tasks));nrec=nan(1,numel(tasks)); nExpected=nchoosek(5,2);
-for k=1:numel(tasks)
- q=A(strcmp(A.Task,tasks{k}),:);if isempty(q),continue;end
- mu(k)=mean(q.NUniqueEEGEdges);nAll(k)=sum(q.HasAllEdges);nrec(k)=height(q);
-end
-tl=tiledlayout(1,2,'TileSpacing','compact','Padding','compact');title(tl,'Integrity audit: ten unique undirected EEG connections only','FontWeight','bold');
-nexttile;bar(1:numel(tasks),mu);ylim([0 nExpected+.5]);yline(nExpected,'k--');set(gca,'XTick',1:numel(tasks),'XTickLabel',task_display_labels(tasks));xtickangle(25);ylabel('Mean unique EEG edges / context');title('Available unique edges');grid on;
-nexttile;bar(1:numel(tasks),nAll); ymax=max(nrec(isfinite(nrec))); if isempty(ymax),ymax=10;end; ylim([0 max(10,ymax+1)]);set(gca,'XTick',1:numel(tasks),'XTickLabel',task_display_labels(tasks));xtickangle(25);ylabel('Contexts with all 10 edges');title('Complete five-node fingerprints');grid on;
-for k=1:numel(tasks),if isfinite(nAll(k)),text(k,nAll(k),sprintf('%d/%d',nAll(k),nrec(k)),'HorizontalAlignment','center','VerticalAlignment','bottom');end,end
-end
-
-function plot_dyad_common_edge_sensitivity(R,S,task)
-q=R(strcmp(R.Task,task),:);hold on;box on;grid on;
-for i=1:height(q)
- plot([1 2],[q.RestNormalizedDistance(i) q.TaskNormalizedDistance(i)],'-o','LineWidth',1.2);
- text(2.04,q.TaskNormalizedDistance(i),q.Dyad{i},'FontSize',10,'Interpreter','none');
-end
-set(gca,'XTick',[1 2],'XTickLabel',{'Rest',task_display_label(task)});xlim([.8 2.45]);ylabel('Normalized partner network distance');
-z=S(strcmp(S.Metric,'NormalizedEuclideanDistance')&strcmp(S.Task,task),:);
-if isempty(z),title('Dyadic same-edge sensitivity');else,title(sprintf('Dyadic same-edge sensitivity: n=%d, q=%.3g',z.NPairedDyads(1),z.Q_FDR(1)),'FontWeight','bold');end
-end
-
-function [T,status] = frontal14_repeated_context_sensitivity(B,P,ids,t0,tasks,G)
-% Both deletions are essential: selecting whichever is more significant is invalid.
-T=table();
-if isempty(ids)
- status=['NOT RUN: the two context IDs of the repeated musician were not provided. ' ...
-         'Set RepeatedMusicianContexts to the verified two IDs and rerun.'];
- return;
-end
-ids=cellstr(string(ids));
-if numel(ids)~=2 || strcmp(ids{1},ids{2})
- error('RepeatedMusicianContexts must contain two DIFFERENT verified context IDs.');
-end
-if ~all(ismember(ids,unique(B.Subject))) || ~all(ismember(ids,unique(P.Subject)))
- error('Repeated musician context IDs not found in BrainSummary/FunctionalPairSubject.');
-end
-for i=1:2
- drop=ids{i}; keep=ids{3-i};
- BB=B(~strcmp(B.Subject,drop),:); PP=P(~strcmp(P.Subject,drop),:);
- gg=add_fdr_by_metric(build_t0_global_contrasts(BB,t0,tasks));
- ee=add_fdr_by_connection(build_t0_pair_contrasts(PP,t0,tasks,G));
- for j=1:height(gg)
-  T=[T;table({drop},{keep},{'Global'},{gg.Metric{j}},{gg.Task{j}}, ...
-    gg.NPaired(j),gg.MeanDelta(j),gg.P_Wilcoxon(j),gg.Q_FDR(j), ...
-    'VariableNames',{'DroppedContext','RetainedContext','Family','Metric','Task','NPaired','MeanDelta','P_Wilcoxon','Q_WithinFamily'})]; %#ok<AGROW>
- end
- for j=1:height(ee)
-  T=[T;table({drop},{keep},{'Edge'},{ee.Pair{j}},{ee.Task{j}}, ...
-    ee.NPaired(j),ee.MeanDelta(j),ee.P_Wilcoxon(j),ee.Q_FDR(j), ...
-    'VariableNames',{'DroppedContext','RetainedContext','Family','Metric','Task','NPaired','MeanDelta','P_Wilcoxon','Q_WithinFamily'})]; %#ok<AGROW>
- end
-end
-status=sprintf('RUN: both exclusions tested, %s and %s. Results are sensitivity analyses, not replacement primary estimates.',ids{1},ids{2});
-end
-
-function frontal14_plot_coverage_by_context(C,G)
-setappdata(gcf,'KM_CoherentQCStyle',true);
-if isempty(C),axis off;return;end
-ss=unique(C.Subject,'stable');H=nan(numel(ss),numel(G));
-for i=1:numel(ss)
- for j=1:numel(G)
-  q=strcmp(C.Subject,ss{i})&strcmp(C.EEGGroup,G{j});
-  if any(q),H(i,j)=mean(double(C.Included(q)),'omitnan');end
- end
-end
-imagesc(H,[0 1]);colormap(parula);colorbar;
-set(gca,'XTick',1:numel(G),'XTickLabel',short_group_names(G), ...
- 'YTick',1:numel(ss),'YTickLabel',strrep(ss,'_','-'),'FontSize',14,'TickLabelInterpreter','none');
-set(gca,'YLim',[.5 numel(ss)+.5]);
-xlabel('Scalp-electrode group');ylabel('Participant-dyad context');
-title('Fraction of available conditions meeting channel-coverage threshold');
-for i=1:size(H,1)
- for j=1:size(H,2)
-  if isfinite(H(i,j)),text(j,i,sprintf('%.0f%%',100*H(i,j)), ...
-   'HorizontalAlignment','center','FontSize',17,'FontWeight','bold','Color','k');end
- end
-end
-end
-
-function frontal14_plot_repeated_context(T)
-setappdata(gcf,'KM_CoherentQCStyle',true);
-% Two verified context exclusions; abbreviate labels to preserve space.
-Q=T(strcmp(T.Family,'Edge') & ismember(T.Metric, ...
- {'Auditory--Sensorimotor','Auditory--Parietal', ...
-  'Frontal-Executive--Parietal','Sensorimotor--Parietal'}),:);
-if isempty(Q),axis off;return;end
-[~,ord]=sortrows(Q,{'Metric','Task','DroppedContext'});Q=Q(ord,:);
-y=(1:height(Q))'; ax=gca; hold(ax,'on');box(ax,'on');grid(ax,'on');
-plot(ax,Q.MeanDelta,y,'o','MarkerSize',7,'MarkerFaceColor',[.12 .39 .73], ...
- 'MarkerEdgeColor',[.12 .39 .73]);xline(ax,0,'k--');
-labels=cell(height(Q),1);
-for i=1:height(Q)
-    edge=frontal14_short_metric(Q.Metric{i});
-    task=task_display_label(Q.Task{i});
-    labels{i}=sprintf('%s / %s / omit %s',edge,task,strrep(Q.DroppedContext{i},'_','-'));
-end
-set(ax,'YTick',y,'YTickLabel',labels,'YDir','reverse', ...
- 'TickLabelInterpreter','none','FontSize',10);
-% 48 rows: use a deliberately smaller tick size, not the normal 14-pt.
-setappdata(gcf,'KM_QCCompactYTicks',true);
-setappdata(gcf,'KM_QCCompactYFont',9); % 48 participant/context rows; doubled from 4.5 pt on Supplement p. 18
-ax.Position=[.34 .09 .62 .83];
-ylim(ax,[.35 height(Q)+.65]);
-xlabel(ax,'Mean \DeltaCS = CS_{task} - CS_{rest}');
-title(ax,'Repeated-musician sensitivity: both context exclusions');
-end
-
-
-function [T,status] = frontal14_unique_participant_sensitivity(B,P,ids,t0,tasks,G)
-% Collapse the two VERIFIED contexts from the same musician into a single
-% participant identity before paired inference. pairvals() already averages
-% multiple rows for a Subject/Task, so assigning a shared Subject ID causes
-% the two contexts to contribute exactly ONCE per task/metric/edge.
-T=table();
-if isempty(ids)
- status='NOT RUN: verified repeated-musician context IDs were not supplied.';
- return;
-end
-ids=cellstr(string(ids));
-if numel(ids)~=2 || strcmp(ids{1},ids{2})
- error('Unique-participant sensitivity requires two different verified context IDs.');
-end
-if ~all(ismember(ids,unique(B.Subject))) || ~all(ismember(ids,unique(P.Subject)))
- error('Verified repeated-musician context IDs were not found in BrainSummary/FunctionalPairSubject.');
-end
-Bc=B; Pc=P; sharedID='P_REPEAT_VERIFIED';
-Bc.Subject(ismember(Bc.Subject,ids))={sharedID};
-Pc.Subject(ismember(Pc.Subject,ids))={sharedID};
-Gg=add_fdr_by_metric(build_t0_global_contrasts(Bc,t0,tasks));
-Ee=add_fdr_by_connection(build_t0_pair_contrasts(Pc,t0,tasks,G));
-for j=1:height(Gg)
- T=[T;table({'UniqueParticipantCollapsed'},{'Global'},{Gg.Metric{j}},{Gg.Task{j}}, ...
-   Gg.NPaired(j),Gg.MeanDelta(j),Gg.MedianDelta(j),Gg.CI95_Low(j),Gg.CI95_High(j), ...
-   Gg.P_Wilcoxon(j),Gg.Q_FDR(j),Gg.RankBiserial(j),Gg.SignificantFDR(j), ...
-   'VariableNames',{'Sensitivity','Family','Metric','Task','NPaired','MeanDelta','MedianDelta','CI95_Low','CI95_High','P_Wilcoxon','Q_WithinFamily','RankBiserial','SignificantFDR'})]; %#ok<AGROW>
-end
-for j=1:height(Ee)
- T=[T;table({'UniqueParticipantCollapsed'},{'Edge'},{Ee.Pair{j}},{Ee.Task{j}}, ...
-   Ee.NPaired(j),Ee.MeanDelta(j),Ee.MedianDelta(j),Ee.CI95_Low(j),Ee.CI95_High(j), ...
-   Ee.P_Wilcoxon(j),Ee.Q_FDR(j),Ee.RankBiserial(j),Ee.SignificantFDR(j), ...
-   'VariableNames',{'Sensitivity','Family','Metric','Task','NPaired','MeanDelta','MedianDelta','CI95_Low','CI95_High','P_Wilcoxon','Q_WithinFamily','RankBiserial','SignificantFDR'})]; %#ok<AGROW>
-end
-status=sprintf(['RUN: %s and %s were mapped to one unique participant before inference. ' ...
- 'This yields participant-independent paired tests (maximum N=17) while retaining the prespecified within-family BH-FDR.'],ids{1},ids{2});
-end
-
-function [T,status] = frontal14_repeated_musician_dyad_sensitivity(R,affectedDyads,t0,tasks)
-% D02 and D09 share the verified repeated musician. Drop each affected dyad
-% in turn and recompute the same-edge dyadic six-task FDR family. In either
-% sensitivity set, no musician appears in more than one retained dyad.
-T=table();
-if isempty(R) || numel(affectedDyads)~=2
- status='NOT RUN: dyadic repeated-musician sensitivity lacked data or dyad IDs.';
- return;
-end
-for z=1:2
- drop=affectedDyads{z}; keep=affectedDyads{3-z}; RR=R(~strcmp(R.Dyad,drop),:);
- metrics={'DeltaNormalizedDistance','DeltaMeanAbsEdgeDifference'};
- labels={'NormalizedEuclideanDistance','MeanAbsEdgeDifference'};
- tmp=table();
- for m=1:numel(metrics)
-  for k=1:numel(tasks)
-   tk=tasks{k}; if strcmp(tk,t0),continue;end
-   q=RR(strcmp(RR.Task,tk),:); d=q.(metrics{m}); d=d(isfinite(d)); if isempty(d),continue;end
-   [p,rb,md,mn,lo,hi]=dstat(zeros(size(d)),d);
-   tmp=[tmp;table(labels(m),{tk},numel(d),mn,md,lo,hi,p,rb, ...
-    'VariableNames',{'Metric','Task','NPairedDyads','MeanDelta','MedianDelta','CI95_Low','CI95_High','P_Wilcoxon','RankBiserial'})]; %#ok<AGROW>
-  end
- end
- if ~isempty(tmp)
-  tmp.Q_FDR=nan(height(tmp),1); tmp.SignificantFDR=false(height(tmp),1);
-  for u=unique(tmp.Metric,'stable')'
-   ix=strcmp(tmp.Metric,u{1}); tmp.Q_FDR(ix)=bh_fdr_local(tmp.P_Wilcoxon(ix));
-  end
-  tmp.SignificantFDR=tmp.Q_FDR<.05;
-  tmp.DroppedDyad=repmat({drop},height(tmp),1); tmp.RetainedAffectedDyad=repmat({keep},height(tmp),1);
-  T=[T;tmp]; %#ok<AGROW>
- end
-end
-status=sprintf(['RUN: dyadic dependence sensitivity tested both identity-resolving exclusions: drop %s and drop %s. ' ...
- 'Each retained set contains the repeated musician only once.'],affectedDyads{1},affectedDyads{2});
-end
-
-function frontal14_plot_unique_participant_sensitivity(T)
-setappdata(gcf,'KM_CoherentQCStyle',true);
-% The four primary edges plus the two reported global effects.
-wantEdge={'Auditory--Sensorimotor','Auditory--Parietal', ...
- 'Frontal-Executive--Parietal','Sensorimotor--Parietal'};
-Q=T((strcmp(T.Family,'Edge') & ismember(T.Metric,wantEdge)) | ...
-    (strcmp(T.Family,'Global') & strcmp(T.Metric,'GlobalAbsCS')),:);
-if isempty(Q),axis off;return;end
-keep=false(height(Q),1);
-for i=1:height(Q)
- if strcmp(Q.Family{i},'Edge')
-  keep(i)=(strcmp(Q.Task{i},'T01') && ismember(Q.Metric{i},wantEdge(1:2))) || ...
-          (strcmp(Q.Task{i},'T02') && ismember(Q.Metric{i},wantEdge(3:4)));
- else
-  keep(i)=ismember(Q.Task{i},{'T02','T05'});
- end
-end
-Q=Q(keep,:); y=(1:height(Q))';ax=gca;hold(ax,'on');box(ax,'on');grid(ax,'on');xline(ax,0,'k--');
-lo=Q.MeanDelta-Q.CI95_Low; hi=Q.CI95_High-Q.MeanDelta;
-errorbar(ax,Q.MeanDelta,y,lo,hi,'horizontal','o','LineWidth',1.5,'MarkerSize',8, ...
- 'MarkerFaceColor',[.12 .39 .73]);
-labels=cell(height(Q),1);
-for i=1:height(Q)
- if strcmp(Q.Family{i},'Global'), lab='Global |CS|';
- else,lab=frontal14_short_metric(Q.Metric{i});end
- labels{i}=sprintf('%s / %s',lab,task_display_label(Q.Task{i}));
-end
-set(ax,'YTick',y,'YTickLabel',labels,'YDir','reverse','TickLabelInterpreter','none');
-% Leave one entire empty row above and below: extreme points never touch frame.
-ylim(ax,[0 height(Q)+1]);
-rightmost=max(Q.CI95_High(isfinite(Q.CI95_High)));
-leftmost=min(Q.CI95_Low(isfinite(Q.CI95_Low)));
-if isempty(rightmost),rightmost=.35;end
-if isempty(leftmost),leftmost=0;end
-span=max(.10,rightmost-leftmost);
-xlim(ax,[min(0,leftmost-.06*span),rightmost+.29*span]);
-xlabel(ax,'Task-minus-Rest change in |CS|');
-title(ax,'Identity-resolved sensitivity: musician counted once');
-for i=1:height(Q)
- txt=sprintf('n=%d, q=%.3g',Q.NPaired(i),Q.Q_WithinFamily(i));
- text(ax,Q.CI95_High(i)+.018*span,i,txt,'VerticalAlignment','middle', ...
-  'HorizontalAlignment','left','FontSize',16,'FontWeight','bold','Clipping','off');
- if Q.SignificantFDR(i)
-  text(ax,Q.CI95_High(i)+.018*span,i-.24,'*','FontSize',21,'FontWeight','bold','Clipping','off');
- end
-end
-end
-
-
-function frontal14_plot_repeated_musician_dyad_sensitivity(T,task)
-setappdata(gcf,'KM_CoherentQCStyle',true);
-Q=T(strcmp(T.Metric,'NormalizedEuclideanDistance') & strcmp(T.Task,task),:);
-if isempty(Q),axis off;return;end
-hold on;box on;grid on;yline(0,'k--');
-x=1:height(Q); bar(x,Q.MeanDelta);
-set(gca,'XTick',x,'XTickLabel',strcat('omit ',Q.DroppedDyad));
-ylabel('\Delta normalized partner-network distance');
-title('Dyadic identity sensitivity: repeated musician appears once per retained set','FontWeight','bold');
-for i=1:height(Q)
- text(i,Q.MeanDelta(i),sprintf('n=%d\nq=%.3g%s',Q.NPairedDyads(i),Q.Q_FDR(i), ...
-      frontal14_significance_star(Q.Q_FDR(i)<.05)), ...
-  'HorizontalAlignment','center','VerticalAlignment',ternary_v(Q.MeanDelta(i)<0,'top','bottom'));
-end
-end
-
-function out=ternary_v(cond,a,b)
-if cond,out=a;else,out=b;end
-end
-
-function [T,S]=frontal14_context_influence(B,P,t0,tasks,G)
-% Exhaustive deletion of EACH context, not a claim to identify repeated musician.
-% Recalculate all task tests and the full six-task FDR families each time.
-T=table();S=table(); ids=unique(B.Subject,'stable');
-for i=1:numel(ids)
-    id=ids{i}; BB=B(~strcmp(B.Subject,id),:); PP=P(~strcmp(P.Subject,id),:);
-    a=add_fdr_by_metric(build_t0_global_contrasts(BB,t0,tasks));
-    b=add_fdr_by_connection(build_t0_pair_contrasts(PP,t0,tasks,G));
-    for j=1:height(a)
-        T=[T;table({id},{'Global'},a.Metric(j),a.Task(j),a.NPaired(j), ...
-            a.MeanDelta(j),a.P_Wilcoxon(j),a.Q_FDR(j), ...
-            'VariableNames',{'OmittedContext','Family','Metric','Task','NPaired','MeanDelta','P_Wilcoxon','Q_WithinFamily'})]; %#ok<AGROW>
-    end
-    for j=1:height(b)
-        T=[T;table({id},{'Edge'},b.Pair(j),b.Task(j),b.NPaired(j), ...
-            b.MeanDelta(j),b.P_Wilcoxon(j),b.Q_FDR(j), ...
-            'VariableNames',{'OmittedContext','Family','Metric','Task','NPaired','MeanDelta','P_Wilcoxon','Q_WithinFamily'})]; %#ok<AGROW>
-    end
-end
-if isempty(T),return;end
-key=unique(T(:,{'Family','Metric','Task'}),'rows','stable');
-for j=1:height(key)
-    z=T(strcmp(T.Family,key.Family{j})&strcmp(T.Metric,key.Metric{j})&strcmp(T.Task,key.Task{j}),:);
-    d=z.MeanDelta; q=z.Q_WithinFamily;
-    S=[S;table(key.Family(j),key.Metric(j),key.Task(j),height(z), ...
-        min(z.NPaired),min(d),max(d),min(q),max(q), ...
-        sum(q<.05),sum(d>0),sum(d<0), ...
-        'VariableNames',{'Family','Metric','Task','NExclusions','MinNPaired','MinMeanDelta','MaxMeanDelta','MinQ','MaxQ','NExclusionsQBelow05','NPositive','NNegative'})]; %#ok<AGROW>
-end
-end
-
-function [T,S]=frontal14_dyad_influence(R,t0,tasks)
-% Same-edge dyadic metric, one DYAD deleted per run; BH over six tasks.
-T=table();S=table(); if isempty(R),return;end
-ids=unique(R.Dyad,'stable');
-for i=1:numel(ids)
-    id=ids{i}; RR=R(~strcmp(R.Dyad,id),:);
-    ss=summarize_sensitivity_rows(RR,'DeltaNormalizedDistance','DyadLeaveOneOut');
-    for j=1:height(ss)
-        T=[T;table({id},ss.Task(j),ss.NPaired(j),ss.MeanDelta(j), ...
-            ss.P_Wilcoxon(j),ss.Q_FDR(j), ...
-            'VariableNames',{'OmittedDyad','Task','NPairedDyads','MeanDelta','P_Wilcoxon','Q_WithinMetric'})]; %#ok<AGROW>
-    end
-end
-if isempty(T),return;end
-ut=unique(T.Task,'stable');
-for j=1:numel(ut)
-    z=T(strcmp(T.Task,ut{j}),:);
-    S=[S;table(ut(j),height(z),min(z.NPairedDyads),min(z.MeanDelta),max(z.MeanDelta), ...
-        min(z.Q_WithinMetric),max(z.Q_WithinMetric),sum(z.Q_WithinMetric<.05), ...
-        'VariableNames',{'Task','NExclusions','MinNPairedDyads','MinMeanDelta','MaxMeanDelta','MinQ','MaxQ','NExclusionsQBelow05'})]; %#ok<AGROW>
-end
-end
-
-function T=frontal14_auditory_selection_qc(C,B,t0,tasks,G)
-% Coverage is observational; no claim that missing channels are MCAR.
-T=table(); if isempty(C),return;end
-ids=unique(B.Subject,'stable'); a=G{1};
-for i=1:numel(ids)
-    id=ids{i}; c=C(strcmp(C.Subject,id)&strcmp(C.EEGGroup,a),:);
-    b=B(strcmp(B.Subject,id)&strcmp(B.Task,t0),:);
-    restCS=NaN;if ~isempty(b)&&ismember('MeanAbsBrainCS',B.Properties.VariableNames)
-        restCS=mean(b.MeanAbsBrainCS,'omitnan');end
-    for j=1:numel(tasks)
-        tk=tasks{j}; q=c(strcmp(c.Task,tk),:);
-        if isempty(q),continue;end
-        included=any(q.Included);
-        T=[T;table({id},{tk},logical(included),restCS, ...
-            'VariableNames',{'Subject','Task','AuditoryIncluded','RestGlobalAbsCS'})]; %#ok<AGROW>
-    end
-end
-end
-
-function frontal14_plot_context_influence(S)
-setappdata(gcf,'KM_CoherentQCStyle',true);
-% Plot all four primary edges and two global task effects; full data in CSV.
-if isempty(S),axis off;return;end
-pairs={'Auditory--Sensorimotor','Auditory--Parietal', ...
-    'Frontal-Executive--Parietal','Sensorimotor--Parietal', ...
-    'GlobalAbsCS','GlobalAbsCS'};
-tasks={'T01','T01','T02','T02','T02','T05'};
-labels={'Coord A-M','Coord A-P','C&R F-P','C&R M-P','C&R global','Imp global'};
-hold on;box on;grid on;xline(0,'k--');
-for j=1:numel(pairs)
-    z=S(strcmp(S.Metric,pairs{j})&strcmp(S.Task,tasks{j}),:);
-    if isempty(z),continue;end
-    plot([z.MinMeanDelta(1) z.MaxMeanDelta(1)],[j j],'-o','LineWidth',2);
-    text(z.MaxMeanDelta(1),j,sprintf('  %d/%d%s',z.NExclusionsQBelow05(1),z.NExclusions(1), ...
-        frontal14_significance_star(z.NExclusionsQBelow05(1)==z.NExclusions(1))), ...
-        'FontSize',16,'FontWeight','bold','VerticalAlignment','middle');
-end
-set(gca,'YTick',1:numel(labels),'YTickLabel',labels,'YDir','reverse');
-% A blank row at either end and space for right-hand audit annotations.
-ylim(gca,[0 numel(labels)+1]);
-xl=xlim(gca);xlim(gca,[min(0,xl(1)) xl(2)+.15*max(eps,diff(xl))]);
-xlabel('Mean change after deleting any ONE context');
-title('Influence audit (not identity-specific repeated-musician test)');
-end
-
-function frontal14_plot_dyad_influence(T,task)
-setappdata(gcf,'KM_CoherentQCStyle',true);
-if isempty(T),axis off;return;end
-q=T(strcmp(T.Task,task),:);if isempty(q),axis off;return;end
-hold on;box on;grid on;yline(0,'k--');
-bar(1:height(q),q.MeanDelta);set(gca,'XTick',1:height(q),'XTickLabel',q.OmittedDyad);
-xtickangle(35);ylabel('Mean change in same-edge dyadic distance');
-title('C&R dyadic convergence: delete each dyad in turn');
-for i=1:height(q)
- text(i,q.MeanDelta(i),sprintf('q=%.3g; n=%d%s',q.Q_WithinMetric(i),q.NPairedDyads(i), ...
-       frontal14_significance_star(q.Q_WithinMetric(i)<.05)), ...
-     'Rotation',90,'HorizontalAlignment','left','FontSize',10);
-end
-end
-
-function frontal14_plot_auditory_selection(T)
-setappdata(gcf,'KM_CoherentQCStyle',true);
-if isempty(T),axis off;return;end
-ss=unique(T.Subject,'stable'); tt=unique(T.Task,'stable');M=nan(numel(ss),numel(tt));
-for i=1:numel(ss)
- for j=1:numel(tt)
-  q=T(strcmp(T.Subject,ss{i})&strcmp(T.Task,tt{j}),:);
-  if ~isempty(q),M(i,j)=double(q.AuditoryIncluded(1));end
- end
-end
-imagesc(M,[0 1]);colormap(parula);colorbar;
-set(gca,'XTick',1:numel(tt),'XTickLabel',task_display_labels(tt), ...
- 'YTick',1:numel(ss),'YTickLabel',strrep(ss,'_','-'),'TickLabelInterpreter','none');
-set(gca,'YLim',[.5 numel(ss)+.5]);
-xlabel('Condition');ylabel('Participant-dyad context');
-title('Auditory inclusion: 1 usable, 0 unusable, blank missing condition');
-end
-
-
-function label=frontal14_short_metric(metric)
-% Consistent manuscript notation: A, F, M, V, and hyphenated edges.
-switch char(metric)
- case 'Auditory--Sensorimotor',label='A-M';
- case 'Auditory--Parietal',label='A-P';
- case 'Frontal-Executive--Parietal',label='F-P';
- case 'Sensorimotor--Parietal',label='M-P';
- case 'Auditory--Frontal-Executive',label='A-F';
- case 'Frontal-Executive--Sensorimotor',label='F-M';
- otherwise,label=strrep(char(metric),'--','-');
-end
-end
-
-function frontal14_apply_coherent_qc_style(fig)
-% Shared, absolute font sizes for reviewer-QC figures (Supplement pp.17+).
-% Applied at every export, so PDF/JPG/TIFF remain visually consistent.
-ax=findall(fig,'Type','axes');
-compact=isappdata(fig,'KM_QCCompactYTicks') && getappdata(fig,'KM_QCCompactYTicks');
-for k=1:numel(ax)
- try
-  ax(k).FontName='Arial';ax(k).FontSize=14;ax(k).LineWidth=.8;
-  ax(k).TickLabelInterpreter='none';
-  if compact,ax(k).FontSize=getappdata(fig,'KM_QCCompactYFont');end
-  ax(k).Title.FontName='Arial';ax(k).Title.FontSize=20;
-  ax(k).Title.FontWeight='bold';
-  ax(k).XLabel.FontName='Arial';ax(k).XLabel.FontSize=18;
-  ax(k).YLabel.FontName='Arial';ax(k).YLabel.FontSize=18;
- catch
- end
-end
-% Match in-plot numerical labels across these figures. Do not shrink the
-% coverage percentages or compact 48-row tick labels.
-txt=findall(fig,'Type','text');
-for k=1:numel(txt)
- try
-  if any(arrayfun(@(a) isequal(txt(k),a.Title)||isequal(txt(k),a.XLabel)||isequal(txt(k),a.YLabel),ax))
-   continue;
-  end
-  txt(k).FontName='Arial';
-  if strcmp(strtrim(char(string(txt(k).String))),'*')
-   txt(k).FontSize=22;txt(k).FontWeight='bold';continue;
-  end
-  if contains(string(txt(k).String),'%') && ~compact
-   txt(k).FontSize=16;
-  elseif compact
-   txt(k).FontSize=14; % annotations remain legible; only 48 y-ticks are tiny
-  else
-   txt(k).FontSize=16;
-  end
- catch
- end
-end
-cb=findall(fig,'Type','colorbar');
-for k=1:numel(cb),try,cb(k).FontName='Arial';cb(k).FontSize=12;catch,end,end
-end
-
-function out=frontal14_significance_star(isSig)
-% Asterisk denotes FDR-adjusted q < 0.05; no star for nonsignificant tests.
-if isSig,out=' *';else,out='';end
-end
-
 
 function music2_mdea_selftest(P,OUT)
 % Smoke test calls ONLY corrected MDEA, without assuming reconstructed outputs.
@@ -4988,14 +1026,14 @@ x=sin(2*pi*9*t)+0.2*randn(size(t));
 assert(isfinite(d),'Corrected MDEA self-test: no finite slope for 60-s synthetic signal.');
 assert(numel(q.events)==n,'Corrected MDEA diagnostic event count length invalid.');
 fid=fopen(fullfile(OUT,'MDEA_SELFTEST.txt'),'w');
-fprintf(fid,'PASS: user-supplied MDEAcorrected.m synthetic 60-s numerical smoke test\n');
+fprintf(fid,'PASS: embedded MDEAcorrected synthetic 60-s numerical smoke test\n');
 fprintf(fid,'MDEAcorrected(EEGwindow,%.2f,1,0.2,0.8,0); slope %.8g; genuine events %d\n',P.StripeWidth,d,q.NumEvents);
 fprintf(fid,'Fit R2 from MDEAcorrected Info: %.8g; genuine stripe-transition events: %d\n',q.R2,q.NumEvents);
 fprintf(fid,'NOTE: this 60-s test does NOT validate shorter 3.2/6.4/9.6-s geometry windows.\n');
 fclose(fid);
 end
 
-%% PRE-REGISTERED WINDOW / OVERLAP SENSITIVITY DIAGNOSTIC
+%% EXPLORATORY WINDOW / OVERLAP SENSITIVITY DIAGNOSTIC
 function music2_window_overlap_sweep(files,P,OUT)
 % Pilot-only robustness study; NEVER optimizes the task significance of CS.
 % Uses contiguous windows in a centered pilot segment for valid temporal QC.
@@ -5007,8 +1045,6 @@ rng(P.SweepSeed,'twister');
 fileIDs=music2_sweep_pick_files(files,P.SweepMaxFiles);
 rows=cell(0,20); traces=struct([]); itr=0;
 N=numel(fileIDs)*numel(P.SweepWindowSeconds)*numel(P.SweepOverlaps);
-h=waitbar(0,'Window/overlap sensitivity','Name','Music2 MDEA sensitivity');
-cleanup=onCleanup(@()closeWaitbar(h)); tic0=tic; done=0;
 for f=1:numel(fileIDs)
  k=fileIDs(f); fn=fullfile(files(k).folder,files(k).name);
  try
@@ -5092,22 +1128,25 @@ for f=1:numel(fileIDs)
       end
      end
     end
-    done=done+1; elapsed=toc(tic0);eta=elapsed/max(done,1)*(N-done);
-    if isgraphics(h),waitbar(done/N,h,sprintf('Sensitivity %d/%d | %.1f min elapsed | %.1f min ETA',done,N,elapsed/60,eta/60));end
    end
   end
  catch ME
   fprintf(2,'SENSITIVITY FILE FAILED: %s : %s\n',files(k).name,ME.message);
  end
 end
-if isempty(rows),error('Sensitivity sweep produced no valid estimates.');end
+if isempty(rows),warning('No usable pilot electrodes. Continuing to the full montage.');return;end
 T=cell2table(rows,'VariableNames',{'File','Channel','WindowSeconds','Overlap', ...
  'WindowSamples','StepSamples','NWindows','NFinite','FiniteFraction', ...
  'MeanDelta','SDDelta','MeanFitR2','MeanEvents','EventsPerSecond', ...
  'Lag1DeltaCorrelation','ApproxNeff','MeanCenterGapSeconds','MeanAbsStepDelta', ...
  'DeltaOutsideZeroTwo','FitsBelowR2_090'});
 writetable(T,fullfile(D,'CHANNEL_WINDOW_QC.csv'));
-S=table(); ix=0;
+nGeom=numel(P.SweepWindowSeconds)*numel(P.SweepOverlaps);
+S=array2table(nan(nGeom,11),'VariableNames',{'WindowSeconds','Overlap', ...
+    'NChannelFiles','MeanFiniteFraction','MeanFitR2','MedianDelta', ...
+    'MeanWithinRecordingDeltaSD','MeanEventsPerSecond','MeanLag1Correlation', ...
+    'MeanApproxNeff','MeanCenterGapSeconds'});
+ix=0;
 for w=P.SweepWindowSeconds
  for o=P.SweepOverlaps
   sub=T(T.WindowSeconds==w & T.Overlap==o,:);
@@ -5161,7 +1200,7 @@ for m=1:4
  for w=P.SweepWindowSeconds
   q=T(T.WindowSeconds==w,:);
   xx=q.Overlap+(w/9.6-0.5)*.055;
-  plot(xx,q.(metrics{m}),'.','MarkerSize',11);
+  plot(xx,q.(metrics{m}),'.','MarkerSize',11,'HandleVisibility','off');
   s=S(S.WindowSeconds==w,:);
   plot(s.Overlap,s.(music2_sweep_summary_field(metrics{m})),'-o','LineWidth',1.5, ...
    'DisplayName',sprintf('%g s',w));
@@ -5179,7 +1218,7 @@ if ~isempty(traces)
  for wi=1:3
   for oi=1:3
    nexttile; idx=find([traces.WindowSeconds]==P.SweepWindowSeconds(wi) & ...
-     [traces.Overlap]==P.SweepOverlaps(oi) & string({traces.File})==first,1);
+     [traces.Overlap]==P.SweepOverlaps(oi) & [traces.File]==first,1);
    if isempty(idx),continue;end
    plot(traces(idx).TimeSeconds,traces(idx).Delta(:,2),'k.-');grid on;
    xlabel('Time (s)');ylabel('delta');
@@ -5198,7 +1237,7 @@ if ~isempty(traces)
  for wi=1:3
   for oi=1:3
    nexttile; idx=find([traces.WindowSeconds]==P.SweepWindowSeconds(wi) & ...
-     [traces.Overlap]==P.SweepOverlaps(oi) & string({traces.File})==first,1);
+     [traces.Overlap]==P.SweepOverlaps(oi) & [traces.File]==first,1);
    if isempty(idx),continue;end
    imagesc(abs(traces(idx).CS),[0 1]);axis square;
    xticks(1:4);yticks(1:4);xticklabels(P.SweepChannels);yticklabels(P.SweepChannels);
@@ -5216,12 +1255,12 @@ fprintf(fid,['EXPLORATORY PARAMETER ROBUSTNESS, NOT PARAMETER OPTIMIZATION.\n' .
  'Windows in this pilot are consecutive and drawn from the recording midpoint.\n' ...
  'The CS maps here are representative-electrode diagnostics, NOT the published group-level networks.\n' ...
  'An R2 near one does not prove physiological origin; overlap can inflate apparent smoothness.\n' ...
- 'Pilot results cannot establish best window size for all 118 recordings or all music tasks.\n' ...
+ 'Pilot results cannot establish best window size for all retained recordings or all music tasks.\n' ...
  'Lag-1 correlation and N_eff are heuristic, not formal independence tests.\n' ...
  'Surrogate p-values are exploratory circular shifts; do not use them to choose a favorable geometry.\n' ...
  'Delta values are NOT expected to be statistically independent across overlapped windows.\n' ...
  'To support physiology, also inspect artifacts, spectral confounds, test-retest and task replication.\n' ...
- 'Corrected MDEA stripe/fit/preprocessing settings remain UNVERIFIED.\n'], ...
+ 'See APPROVED_PARAMETERS.mat for the fitted parameters.\n'], ...
  P.SweepMaxFiles);
 fclose(fid);
 fprintf('Sensitivity reports and PDF/JPG figures: %s\n',D);
@@ -5242,24 +1281,6 @@ if numel(ids)<n
 end
 ids=ids(1:min(n,numel(ids)));
 end
-function v=music2_sweep_mean(x)
-x=x(isfinite(x));if isempty(x),v=NaN;else,v=mean(x);end
-end
-function v=music2_sweep_median(x)
-x=x(isfinite(x));if isempty(x),v=NaN;else,v=median(x);end
-end
-function v=music2_sweep_std(x)
-x=x(isfinite(x));if numel(x)<2,v=NaN;else,v=std(x);end
-end
-function v=music2_sweep_corr(x,y)
-x=x(:);y=y(:);good=isfinite(x)&isfinite(y);x=x(good);y=y(good);
-if numel(x)<3||std(x)==0||std(y)==0,v=NaN;else,q=corrcoef(x,y);v=q(1,2);end
-end
-function v=music2_sweep_spearman(x,y)
-x=x(:);y=y(:);good=isfinite(x)&isfinite(y);x=x(good);y=y(good);
-if numel(x)<3||std(x)==0||std(y)==0,v=NaN;return;end
-v=music2_sweep_corr(tiedrank(x),tiedrank(y));
-end
 function field=music2_sweep_summary_field(metric)
 switch metric
  case 'FiniteFraction',field='MeanFiniteFraction';
@@ -5273,56 +1294,231 @@ exportgraphics(f,fullfile(D,[name '.pdf']),'ContentType','vector');
 exportgraphics(f,fullfile(D,[name '.jpg']),'Resolution',300);
 end
 
-
-%% ===== FULL-COHORT CS GEOMETRY ROBUSTNESS (9 GEOMETRIES; 5 MUSIC-FUNCTIONAL GROUPS) =====
-function music2_full_cohort_robustness(files,P,OUT,reportPDF,mainPDF)
-% FULL-COHORT ROBUSTNESS, failure-tolerant edition.
-if nargin<5,mainPDF='';end
-% Important design choice: a failure in ONE surrogate/geometry must not discard
-% an otherwise valid recording.  All failures are written to diagnostic logs.
+function [results,R,C,Craw,Cplv,Cspectral]=music2_cohort(files,P,OUT,progress)
+% Recording-level signed CS and the original paired comparisons.
 D=fullfile(OUT,'FULL_COHORT_ROBUSTNESS');if ~isfolder(D),mkdir(D);end
-names={'Auditory','Frontal-Executive','Sensorimotor','Parietal','Occipital'};
-montage={{'FT7','FT8','T7','T8','TP7','TP8'}, ...
- {'AF3','AF4','AF7','AF8','AFz','F1','F2','F3','F4','F5','F6','F7','F8','Fz'}, ...
- {'FC1','FC2','FC3','FC4','C1','C2','C3','C4','C5','C6','Cz'}, ...
- {'CP1','CP2','CP3','CP4','P1','P2','P3','P4','P5','P6','P7','P8','Pz'}, ...
- {'PO3','PO4','PO7','PO8','O1','O2','Oz'}};
-edgeI=[1 1 1 1 2 2 2 3 3 4];
-edgeJ=[2 3 4 5 3 4 5 4 5 5];
-edgeNames={'A-F','A-M','A-P','A-O','F-M','F-P','F-O','M-P','M-O','P-O'};
+[~,names,edgeNames,edgeI,edgeJ]=music2_regions();
 nGroups=numel(names); nEdges=numel(edgeNames);
 geom=zeros(numel(P.SweepWindowSeconds)*numel(P.SweepOverlaps),2);k=0;
 for w=P.SweepWindowSeconds,for o=P.SweepOverlaps
  k=k+1;geom(k,:)=[w o];
 end,end
-n=numel(files);results=cell(n,1);errs=cell(n,1);geomErrs=cell(n,1);
-q=parallel.pool.DataQueue; t0=tic;h=waitbar(0,'Full-cohort robustness','Name','Music CS robustness');
-cleanup=onCleanup(@()closeWaitbar(h)); %#ok<NASGU>
-count=0;afterEach(q,@progress);
-parfor fi=1:n
+n=numel(files);results=cell(n,1);geomErrs=cell(n,1);
+
+progress.beginStage(sprintf('Nine geometries, stripe %.2f',P.StripeWidth),30,n);
+blocks=music2_map(files,@(file,k)cohortRecording(file,k,P,geom),fullfile(D,'CHECKPOINTS'),P.UseParallel,progress);
+for k=1:n
+    results{k}=blocks{k}.rows; geomErrs{k}=blocks{k}.warnings;
+end
+clear blocks
+progress.beginStage(sprintf('Pairing tasks with Rest, stripe %.2f',P.StripeWidth),3,4);
+% Always write diagnostics before deciding whether enough results exist.
+
+allGeomErrs={};
+for ii=1:n
+ if ~isempty(geomErrs{ii}),allGeomErrs=[allGeomErrs;geomErrs{ii}(:)];end %#ok<AGROW>
+end
+if ~isempty(allGeomErrs)
+ fid=fopen(fullfile(D,'GEOMETRY_AND_SURROGATE_WARNINGS.txt'),'w');fprintf(fid,'%s\n',allGeomErrs{:});fclose(fid);
+end
+
+% Stack the file-geometry blocks once, preserving original file and edge order.
+blocks=vertcat(results{:});
+blocks=blocks(~cellfun(@isempty,blocks));
+if isempty(blocks),error('No recording met the window requirement. Inspect GEOMETRY_AND_SURROGATE_WARNINGS.txt.');end
+a=vertcat(blocks{:});
+nBlocks=numel(a); ne=nBlocks*nEdges;
+file=reshape([a.File],[],1);
+ws=reshape([a.WindowSeconds],[],1); ov=reshape([a.Overlap],[],1);
+task=reshape([a.Task],[],1);
+idx=repelem((1:nBlocks)',nEdges);
+r=@(field)reshape(vertcat(a.(field)).',[],1);
+nchan=vertcat(a.Channels);
+firstCh=reshape(nchan(:,edgeI).',[],1);secondCh=reshape(nchan(:,edgeJ).',[],1);
+rho=r('CS');
+R=table(file(idx),repelem([a.Dyad]',nEdges),repelem([a.Musician]',nEdges),task(idx), ...
+    ws(idx),ov(idx),repmat(string(edgeNames(:)),nBlocks,1),rho,abs(rho),r('P'), ...
+    r('NullMean'),r('Null95'),repelem([a.NWindows]',nEdges),repelem([a.StepSeconds]',nEdges), ...
+    firstCh,secondCh,r('OrdinaryEEG'),repelem([a.TemporalHFLogPower]',nEdges), ...
+    r('NPaired'),r('NShifts'),r('Status'), ...
+    'VariableNames',{'File','Dyad','Musician','Task','WindowSeconds','Overlap','Edge','SignedCS', ...
+    'AbsCS','SurrogateP','NullMeanAbsCS','Null95AbsCS','NWindows','StepSeconds','ChannelsA', ...
+    'ChannelsB','RawEEGPearson','TemporalHFLogPower','PairedWindows','FiniteShifts','ShiftStatus'});
+ix=repelem((1:nBlocks)',nGroups);
+samples=repelem([a.WindowSamples]',nGroups);
+Q=table(file(ix),task(ix),ws(ix),ov(ix),repmat(string(names(:)),nBlocks,1), ...
+    r('Channels'),r('FiniteFraction'),r('FitR2'),repelem([a.NWindows]',nGroups), ...
+    r('MeanEvents'),samples,r('MeanEvents')./samples,r('DeltaSD'), ...
+    'VariableNames',{'File','Task','WindowSeconds','Overlap','Group','NChannels', ...
+    'FiniteFraction','MeanFitR2','NWindows','MeanEventsPerWindow','WindowSamples','EventFraction','DeltaSD'});
+progress.update(1);
+R.SurrogateQ=nan(height(R),1);
+% Ten-edge FDR WITHIN each recording/geometry; missing/NaN edges excluded.
+[~,~,ic]=unique(strcat(R.File,'|',string(R.WindowSeconds),'|',string(R.Overlap)));
+for i=1:max(ic)
+ idx=find(ic==i);R.SurrogateQ(idx)=music2_bh(R.SurrogateP(idx));
+end
+R.SurvivesShift=double(R.SurrogateQ<P.RobustAlpha);
+R.SurvivesShift(~isfinite(R.SurrogateQ))=NaN; % unavailable is NOT a negative result
+writetable(R,fullfile(D,'ALL_EDGES_ALL_GEOMETRIES.csv'));
+writetable(Q,fullfile(D,'ALL_GROUP_QC.csv'));
+
+% Explicit CS null-model summary: circularly shifted delta(t) preserves each
+% trajectory's marginal/autocorrelation structure while disrupting alignment.
+SNULL=music2_surrogate_null_summary(R,geom,edgeNames,P);
+writetable(SNULL,fullfile(D,'CS_CIRCULAR_SHIFT_NULL_SUMMARY.csv'));
+
+% Long-format PLV table: one row per file/geometry/edge/frequency band.
+PLV=table();
+keyNames={'File','Dyad','Musician','Task','WindowSeconds','Overlap','Edge'};
+if P.RunPLVComparison
+    nb=numel(P.PLVBandNames);
+    PLV=R(repelem((1:ne)',nb),keyNames);
+    PLV.Band=repmat(string(P.PLVBandNames(:)),ne,1);
+    PLV.LowHz=repmat(P.PLVBands(:,1),ne,1);
+    PLV.HighHz=repmat(P.PLVBands(:,2),ne,1);
+    PLV.PLV=reshape(vertcat(a.PLV).',[],1);
+    writetable(PLV,fullfile(D,'PLV_ALL_EDGES_ALL_GEOMETRIES.csv'));
+end
+SPEC=table();
+if P.RunSpectralComparators
+    selected=R.WindowSeconds==P.SpectralWindowSeconds & R.Overlap==P.SpectralWindowOverlap;
+    S=vertcat(a.Spectral);
+    SPEC=[R(selected,keyNames) array2table(S(selected,:), ...
+        'VariableNames',{'Coherence830','ImagCoherence830','DebiasedWPLI830'})];
+    writetable(SPEC,fullfile(D,'SPECTRAL_CONVENTIONAL_830_PRIMARY_GEOMETRY.csv'));
+end
+clear a blocks r
+progress.update(2);
+save(fullfile(D,'FULL_ROBUSTNESS.mat'),'R','Q','PLV','SPEC','SNULL','results','P','geom','geomErrs','-v7.3');
+
+% PRIMARY Rest-referenced matched comparisons on SIGNED CS.
+% Scientific estimand: DeltaCS = CS(task) - CS(rest).
+% No task inference in the paper is based on |CS(task)|-|CS(rest)|.
+C=music2_signed_cs_task_contrasts(R,geom,edgeNames,0);
+
+writetable(C,fullfile(D,'SIGNED_CS_MATCHED_TASK_VS_REST_BY_GEOMETRY.csv'));
+
+% Reviewer control retained: explicit circular-shift null model for whether
+% observed CS magnitude exceeds chance alignment.  Absolute rho is used only
+% as the TWO-SIDED null statistic; task effects above remain signed DeltaCS.
+save(fullfile(D,'PAPER_CS_CONTROLS.mat'),'SNULL','-v7.3');
+
+% Geometry-level robustness summary: direction and significance consistency.
+GR = music2_geometry_effect_summary(C,edgeNames);
+writetable(GR,fullfile(D,'TASK_EFFECT_GEOMETRY_ROBUSTNESS_SUMMARY.csv'));
+
+% Separate complete-network sensitivity. The primary estimator uses paired available edges.
+OM = music2_network_omnibus(R,geom,edgeNames,P);
+writetable(OM,fullfile(D,'PAIRED_MUSICIAN_NETWORK_OMNIBUS.csv'));
+
+% Conventional EEG comparator using the same matched Rest-vs-task design.
+Craw = music2_raw_eeg_task_contrasts(R,geom,edgeNames);
+writetable(Craw,fullfile(D,'RAW_EEG_MATCHED_TASK_VS_REST_BY_GEOMETRY.csv'));
+
+% Frequency-specific PLV benchmark with the identical matched Rest-vs-task design.
+Cplv=table();
+if P.RunPLVComparison && ~isempty(PLV)
+ Cplv=music2_plv_task_contrasts(PLV,geom,edgeNames,P.PLVBandNames);
+ writetable(Cplv,fullfile(D,'PLV_MATCHED_TASK_VS_REST_BY_GEOMETRY.csv'));
+end
+
+% Supplementary 8-30 Hz coherence / imaginary coherence / debiased-wPLI
+% benchmarks at the same PRIMARY 6.4-s/50%-overlap geometry as CS.
+Cspectral=table();
+if P.RunSpectralComparators && ~isempty(SPEC)
+ Cspectral=music2_spectral_task_contrasts(SPEC,edgeNames,P);
+ writetable(Cspectral,fullfile(D,'SPECTRAL_CONVENTIONAL_MATCHED_TASK_VS_REST.csv'));
+end
+
+progress.update(3);
+% Symmetric cross-geometry agreement: all 36 unordered pairs, no anchor.
+BP=table();
+for g1=1:size(geom,1)
+ for g2=g1+1:size(geom,1)
+  a=R(R.WindowSeconds==geom(g1,1)&R.Overlap==geom(g1,2),:);
+  b=R(R.WindowSeconds==geom(g2,1)&R.Overlap==geom(g2,2),:);
+  ka=strcat(a.File,'|',a.Edge);kb=strcat(b.File,'|',b.Edge);
+  [~,ia,ib]=intersect(ka,kb);x=a.AbsCS(ia);y=b.AbsCS(ib);
+  good=isfinite(x)&isfinite(y);x=x(good);y=y(good);
+  if numel(x)>=4,rc=music2_sweep_spearman(x,y);else,rc=NaN;end
+  if isempty(x),mae=NaN;else,mae=mean(abs(x-y));end
+  BP=[BP;table(geom(g1,1),geom(g1,2),geom(g2,1),geom(g2,2), ...
+   numel(x),rc,mae,'VariableNames',{'WindowSeconds1','Overlap1', ...
+   'WindowSeconds2','Overlap2','NMatchedEdges','SpearmanAgreement','MeanAbsWeightDifference'})]; %#ok<AGROW>
+ end
+end
+writetable(BP,fullfile(D,'NETWORK_WEIGHT_ALL_36_GEOMETRY_PAIRS.csv'));
+B=table();
+for gi=1:size(geom,1)
+ ix=(BP.WindowSeconds1==geom(gi,1)&BP.Overlap1==geom(gi,2)) | ...
+    (BP.WindowSeconds2==geom(gi,1)&BP.Overlap2==geom(gi,2));
+ z=BP(ix,:);
+ if isempty(z)
+  medR=NaN; medD=NaN;
+ else
+  medR=median(z.SpearmanAgreement,'omitnan');
+  medD=median(z.MeanAbsWeightDifference,'omitnan');
+ end
+ B=[B;table(geom(gi,1),geom(gi,2),height(z),medR,medD, ...
+  'VariableNames',{'WindowSeconds','Overlap','NPeerGeometries', ...
+  'MedianSpearmanToOtherGeometries','MedianAbsWeightDifferenceToOtherGeometries'})]; %#ok<AGROW>
+end
+writetable(B,fullfile(D,'NETWORK_WEIGHT_SYMMETRIC_GEOMETRY_AGREEMENT.csv'));
+% Reviewer audit: preserve denominator, failed/missing surrogates and matched coverage.
+AUD=table();
+for jj=1:size(geom,1)
+ ix=R.WindowSeconds==geom(jj,1)&R.Overlap==geom(jj,2);
+ zz=R(ix,:);
+ AUD=[AUD;table(geom(jj,1),geom(jj,2),numel(unique(zz.File)),height(zz), ...
+ sum(isfinite(zz.SignedCS)),sum(isfinite(zz.SurrogateP)),sum(zz.SurvivesShift==1), ...
+ 'VariableNames',{'WindowSeconds','Overlap','Files','EdgeRows','FiniteCS','TestableShifts','SignificantShifts'})]; %#ok<AGROW>
+end
+writetable(AUD,fullfile(D,'GEOMETRY_COMPLETENESS_AUDIT.csv'));
+% Compare CS with conventional RAW EEG Pearson across matched recordings/edges.
+V=table();
+for jj=1:size(geom,1)
+ zz=R(R.WindowSeconds==geom(jj,1)&R.Overlap==geom(jj,2),:);
+ ok=isfinite(zz.AbsCS)&isfinite(zz.RawEEGPearson);
+ if sum(ok)>=5,rval=music2_sweep_spearman(zz.AbsCS(ok),abs(zz.RawEEGPearson(ok)));else,rval=NaN;end
+ V=[V;table(geom(jj,1),geom(jj,2),sum(ok),rval, ...
+ 'VariableNames',{'WindowSeconds','Overlap','NMatchedEdges','SpearmanAbsCSvsAbsRawEEG'})]; %#ok<AGROW>
+end
+writetable(V,fullfile(D,'CS_VS_CONVENTIONAL_EEG_CORRELATION.csv'));
+
+progress.update(4);
+end
+
+function result=cohortRecording(file,fi,P,geom)
+[montage,names,edgeNames,edgeI,edgeJ,minCh]=music2_regions();
+nGroups=numel(names);nEdges=numel(edgeNames);
  localRows=cell(size(geom,1),1); localGeomErrs={};
- try
-  fn=fullfile(files(fi).folder,files(fi).name);
+  fn=fullfile(file.folder,file.name);
   [data,fs,~,loc,~]=read_set_file(fn);
   assert(size(data,3)==1,'Expected continuous EEG');
   lab=string({loc.labels});lab=lab(:);nS=size(data,2);
-  tok=regexp(files(fi).name,'^D(\d+)_B(\d+)_T(\d+)_','tokens','once','ignorecase');
-  assert(~isempty(tok),'Cannot parse dyad/participant/task from %s',files(fi).name);
+  assert(numel(lab)==size(data,1) && isscalar(fs) && isfinite(fs) && fs>60, ...
+      'Invalid labels or sampling rate in %s',file.name);
+  tok=regexp(file.name,'^D(\d+)_B(\d+)_T(\d+)_','tokens','once','ignorecase');
+  assert(~isempty(tok),'Cannot parse dyad/participant/task from %s',file.name);
   dyad=str2double(tok{1});person=str2double(tok{2});task=str2double(tok{3});
 
+  memo=cell(nGroups,1);
   for gi=1:size(geom,1)
-   try
     ws=geom(gi,1);ov=geom(gi,2);nw=round(ws*fs);step=max(1,round(nw*(1-ov)));
     if nS<nw
-     localGeomErrs{end+1}=sprintf('%s | %g s / %g%%: recording shorter than window',files(fi).name,ws,100*ov); %#ok<AGROW>
+     localGeomErrs{end+1}=sprintf('%s | %g s / %g%%: recording shorter than window',file.name,ws,100*ov); %#ok<AGROW>
      continue;
     end
     starts=1:step:(nS-nw+1);nwin=numel(starts);
     if nwin<P.RobustMinSamples
-     localGeomErrs{end+1}=sprintf('%s | %g s / %g%%: only %d windows (<%d)',files(fi).name,ws,100*ov,nwin,P.RobustMinSamples); %#ok<AGROW>
+     localGeomErrs{end+1}=sprintf('%s | %g s / %g%%: only %d windows (<%d)',file.name,ws,100*ov,nwin,P.RobustMinSamples); %#ok<AGROW>
      continue;
     end
 
+    primary=(ws==P.WindowSeconds && ov==P.Overlap && abs(P.StripeWidth-.18)<1e-12);
+    Slow=[]; inputs=cell(1,nGroups);
+    if primary,Slow=nan(nwin,4,nGroups);end
     delta=nan(nwin,nGroups);nchan=zeros(1,nGroups);finitefrac=nan(1,nGroups);fitR2=nan(1,nGroups);meanEvents=nan(1,nGroups);deltaSD=nan(1,nGroups);
     ordinaryEEG=nan(1,nEdges);rawGroups=nan(nGroups,nS); temporalHFLogPower=NaN;
     nBands=size(P.PLVBands,1);
@@ -5338,15 +1534,36 @@ parfor fi=1:n
       if ~isempty(hit),idx(end+1)=hit;end %#ok<AGROW>
      end
      idx=unique(idx,'stable');
-     nchan(g)=numel(idx);req=max(2,ceil(.30*numel(montage{g})));
+     nchan(g)=numel(idx);req=minCh(g);
      if numel(idx)<req,continue;end
      vals=nan(nwin,numel(idx));fits=nan(nwin,numel(idx));events=nan(nwin,numel(idx));
+     % Rule 1 is deterministic. Reuse only exact matches of the sample indices
+     % within a recording, stripe width, channel set and window duration.
+     old=memo{g};
+     if isempty(old)||old.nw~=nw
+        old=struct('nw',nw,'starts',zeros(1,0),'vals',nan(0,numel(idx)), ...
+            'fits',nan(0,numel(idx)),'events',nan(0,numel(idx)));
+     end
+     [hit,whichRow]=ismember(starts,old.starts);
+     if any(hit)
+        vals(hit,:)=old.vals(whichRow(hit),:);
+        fits(hit,:)=old.fits(whichRow(hit),:);
+        events(hit,:)=old.events(whichRow(hit),:);
+     end
+     fresh=find(~hit);
      for c=1:numel(idx)
       x=double(data(idx(c),:,1));
-      for wi=1:nwin
-       [vals(wi,c),diag]=musicCorrectedMDEAwindow(x(starts(wi):starts(wi)+nw-1),P);
-       fits(wi,c)=diag.R2; events(wi,c)=diag.NumEvents; % genuine MDEA diagnostics
+      for wi=fresh(:)'
+       [vals(wi,c),diagnostic]=musicCorrectedMDEAwindow(x(starts(wi):starts(wi)+nw-1),P);
+       fits(wi,c)=diagnostic.R2;events(wi,c)=diagnostic.NumEvents;
       end
+     end
+     memo{g}=struct('nw',nw,'starts',[old.starts starts(fresh)], ...
+        'vals',[old.vals;vals(fresh,:)],'fits',[old.fits;fits(fresh,:)], ...
+        'events',[old.events;events(fresh,:)]);
+     if primary
+      inputs{g}=struct('idx',idx,'labels',lab(idx),'vals',vals,'fits',fits,'events',events);
+      Slow(:,:,g)=music2_slow_features(double(data(idx,:,1)),starts,nw,fs,vals);
      end
      delta(:,g)=mean(vals,2,'omitnan');
      % Store group-average continuous EEG for window-matched raw Pearson below.
@@ -5357,9 +1574,9 @@ parfor fi=1:n
     end
 
     % Temporal high-frequency EEG power proxy (NOT measured EMG).
-    % Use the cleaned Auditory/Temporal regional signal (group 1) and compute
+    % Use the cleaned Temporal regional signal (group 1) and compute
     % 30-45 Hz log10 power over the full recording. The same recording-level
-    % value is attached to every edge row below so A-* task-minus-reference
+    % value is attached to every edge row below so T-* task-minus-reference
     % contrasts can test whether temporal HF changes track CS changes.
     xt=rawGroups(1,:);
     okt=isfinite(xt);
@@ -5373,7 +1590,7 @@ parfor fi=1:n
      catch MEhf
       temporalHFLogPower=NaN;
       localGeomErrs{end+1}=sprintf('%s | %g s / %g%% | temporal HF proxy: %s', ...
-       files(fi).name,ws,100*ov,MEhf.message); %#ok<AGROW>
+       file.name,ws,100*ov,MEhf.message); %#ok<AGROW>
      end
     end
 
@@ -5407,7 +1624,7 @@ parfor fi=1:n
       lo=P.PLVBands(bb,1); hi=P.PLVBands(bb,2);
       if hi >= fs/2
        localGeomErrs{end+1}=sprintf('%s | PLV %s skipped: upper band %.3g Hz >= Nyquist %.3g Hz', ...
-        files(fi).name,P.PLVBandNames{bb},hi,fs/2); %#ok<AGROW>
+        file.name,P.PLVBandNames{bb},hi,fs/2); %#ok<AGROW>
        continue;
       end
       try
@@ -5434,7 +1651,7 @@ parfor fi=1:n
        end
       catch MEplv
        localGeomErrs{end+1}=sprintf('%s | %g s / %g%% | PLV %s: %s', ...
-        files(fi).name,ws,100*ov,P.PLVBandNames{bb},MEplv.message); %#ok<AGROW>
+        file.name,ws,100*ov,P.PLVBandNames{bb},MEplv.message); %#ok<AGROW>
       end
      end
     end
@@ -5455,7 +1672,7 @@ parfor fi=1:n
          P.SpectralSegmentOverlap,P.MinSpectralSegments);
        catch MEspec
         localGeomErrs{end+1}=sprintf('%s | %g s / %g%% | %s spectral comparator: %s', ...
-         files(fi).name,ws,100*ov,edgeNames{e0},MEspec.message); %#ok<AGROW>
+         file.name,ws,100*ov,edgeNames{e0},MEspec.message); %#ok<AGROW>
        end
       end
       spectralEEG(e0,1)=mean(cw,'omitnan');
@@ -5464,10 +1681,19 @@ parfor fi=1:n
      end
     end
 
+    status=repmat("available",1,nEdges);
+    nPaired=zeros(1,nEdges);nShifts=zeros(1,nEdges);
     for e=1:nEdges
      x=delta(:,edgeI(e));y=delta(:,edgeJ(e));
      ok=isfinite(x)&isfinite(y);x=x(ok);y=y(ok);
-     if numel(x)<P.RobustMinSamples || std(x)==0 || std(y)==0,continue;end
+     nPaired(e)=numel(x);
+     if nchan(edgeI(e))<minCh(edgeI(e)) || nchan(edgeJ(e))<minCh(edgeJ(e))
+      status(e)="ROI below channel threshold";continue
+     elseif numel(x)<P.RobustMinSamples
+      status(e)="too few paired finite windows";continue
+     elseif std(x)==0 || std(y)==0
+      status(e)="constant trajectory";continue
+     end
      rho(e)=music2_sweep_spearman(x,y);
 
      % Surrogate failure must NOT erase the observed CS estimate.
@@ -5476,6 +1702,7 @@ parfor fi=1:n
       % Circular shift k and N-k are both near-zero alignments when k is near
       % either endpoint.  Restrict shifts to [minshift, N-minshift].
       allowed=minshift:(numel(x)-minshift);
+      status(e)="no eligible circular shifts";
       if numel(allowed)>=1 && P.RobustNSurrogates>0
        rs=RandStream('mt19937ar','Seed',P.RobustSeed+fi*100003+gi*1009+e);
        drawIdx=randperm(rs,numel(allowed),min(numel(allowed),P.RobustNSurrogates));
@@ -5485,365 +1712,54 @@ parfor fi=1:n
         null(z)=abs(music2_sweep_spearman(x,circshift(y,shifts(z))));
        end
        null=null(isfinite(null));
+       nShifts(e)=numel(null);
        if ~isempty(null)
+        status(e)="available";
         pval(e)=(1+sum(null>=abs(rho(e))))/(numel(null)+1);
         nullMean(e)=mean(null);
         null95(e)=prctile(null,95);
        end
       end
      catch MEshift
+      status(e)="shift calculation failed";
       localGeomErrs{end+1}=sprintf('%s | %g s / %g%% | %s surrogate: %s', ...
-       files(fi).name,ws,100*ov,edgeNames{e},MEshift.message); %#ok<AGROW>
+       file.name,ws,100*ov,edgeNames{e},MEshift.message); %#ok<AGROW>
      end
     end
 
-    localRows{gi}=struct('Dyad',dyad,'Musician',person,'Task',task,'File',string(files(fi).name), ...
+    localRows{gi}=struct('Dyad',dyad,'Musician',person,'Task',task,'File',string(file.name), ...
      'WindowSeconds',ws,'Overlap',ov,'CS',rho,'P',pval,'NullMean',nullMean, ...
      'Null95',null95,'Channels',nchan,'FiniteFraction',finitefrac,'FitR2',fitR2, ...
      'NWindows',nwin,'WindowSamples',nw,'StepSamples',step,'StepSeconds',step/fs,'Fs',fs,'Delta',delta,'MeanEvents',meanEvents,'DeltaSD',deltaSD, ...
      'OrdinaryEEG',ordinaryEEG,'PLV',plvEEG,'Spectral',spectralEEG,'TemporalHFLogPower',temporalHFLogPower);
-   catch MEg
-    localGeomErrs{end+1}=sprintf('%s | geometry %d (%g s / %g%%): %s', ...
-     files(fi).name,gi,geom(gi,1),100*geom(gi,2),getReport(MEg,'basic','hyperlinks','off')); %#ok<AGROW>
-   end
+
+    localRows{gi}.Slow=Slow;
+    localRows{gi}.Inputs=inputs;
+    localRows{gi}.NPaired=nPaired;
+    localRows{gi}.NShifts=nShifts;
+    localRows{gi}.Status=status;
   end
-  results{fi}=localRows;
-  geomErrs{fi}=localGeomErrs;
- catch ME
-  errs{fi}=sprintf('%s: %s',files(fi).name,getReport(ME,'extended','hyperlinks','off'));
- end
- send(q,fi);
+result.rows=localRows; result.warnings=localGeomErrs;
 end
 
-% Always write diagnostics before deciding whether enough results exist.
-fileErrMask=~cellfun(@isempty,errs);
-allGeomErrs={};
-for ii=1:n
- if ~isempty(geomErrs{ii}),allGeomErrs=[allGeomErrs;geomErrs{ii}(:)];end %#ok<AGROW>
+function v=music2_sweep_mean(x)
+x=x(isfinite(x));if isempty(x),v=NaN;else,v=mean(x);end
 end
-if any(fileErrMask)
- fid=fopen(fullfile(D,'FILE_LEVEL_ERRORS.txt'),'w');fprintf(fid,'%s\n',errs{fileErrMask});fclose(fid);
+function v=music2_sweep_median(x)
+x=x(isfinite(x));if isempty(x),v=NaN;else,v=median(x);end
 end
-if ~isempty(allGeomErrs)
- fid=fopen(fullfile(D,'GEOMETRY_AND_SURROGATE_WARNINGS.txt'),'w');fprintf(fid,'%s\n',allGeomErrs{:});fclose(fid);
+function v=music2_sweep_std(x)
+x=x(isfinite(x));if numel(x)<2,v=NaN;else,v=std(x);end
 end
-
-R=table();Q=table();
-for fi=1:n
- if isempty(results{fi}),continue;end
- for gi=1:numel(results{fi})
-  a=results{fi}{gi};if isempty(a),continue;end
-  for e=1:nEdges
-   rr=table(a.File,a.Dyad,a.Musician,a.Task,a.WindowSeconds,a.Overlap, ...
-    string(edgeNames{e}),a.CS(e),abs(a.CS(e)),a.P(e),a.NullMean(e),a.Null95(e), ...
-    a.NWindows,a.StepSeconds,a.Channels(edgeI(e)),a.Channels(edgeJ(e)),a.OrdinaryEEG(e),a.TemporalHFLogPower, ...
-    'VariableNames',{'File','Dyad','Musician','Task','WindowSeconds','Overlap', ...
-    'Edge','SignedCS','AbsCS','SurrogateP','NullMeanAbsCS','Null95AbsCS', ...
-    'NWindows','StepSeconds','ChannelsA','ChannelsB','RawEEGPearson','TemporalHFLogPower'});
-   R=[R;rr]; %#ok<AGROW>
-  end
-  for g=1:nGroups
-   windowSamples=a.WindowSamples;
-   eventFraction=a.MeanEvents(g)/max(windowSamples,1);
-   qr=table(a.File,a.Task,a.WindowSeconds,a.Overlap,string(names{g}), ...
-    a.Channels(g),a.FiniteFraction(g),a.FitR2(g),a.NWindows,a.MeanEvents(g), ...
-    windowSamples,eventFraction,a.DeltaSD(g), ...
-    'VariableNames',{'File','Task','WindowSeconds','Overlap','Group', ...
-    'NChannels','FiniteFraction','MeanFitR2','NWindows','MeanEventsPerWindow', ...
-    'WindowSamples','EventFraction','DeltaSD'});
-   Q=[Q;qr]; %#ok<AGROW>
-  end
- end
+function v=music2_sweep_corr(x,y)
+x=x(:);y=y(:);good=isfinite(x)&isfinite(y);x=x(good);y=y(good);
+if numel(x)<3||std(x)==0||std(y)==0,v=NaN;else,q=corrcoef(x,y);v=q(1,2);end
 end
-
-if isempty(R)
- fprintf(2,'\nFULL-COHORT ROBUSTNESS produced no rows. Diagnostic folder:\n%s\n',D);
- if any(fileErrMask)
-  fprintf(2,'First file-level error:\n%s\n',errs{find(fileErrMask,1)});
- end
- if ~isempty(allGeomErrs)
-  fprintf(2,'First geometry warning/error:\n%s\n',allGeomErrs{1});
- end
- error(['No full-cohort CS records produced. The revised code wrote the exact cause to ' ...
-  'FILE_LEVEL_ERRORS.txt and/or GEOMETRY_AND_SURROGATE_WARNINGS.txt in %s'],D);
+function v=music2_sweep_spearman(x,y)
+x=x(:);y=y(:);good=isfinite(x)&isfinite(y);x=x(good);y=y(good);
+if numel(x)<3||std(x)==0||std(y)==0,v=NaN;return;end
+v=music2_sweep_corr(tiedrank(x),tiedrank(y));
 end
-
-R.SurrogateQ=nan(height(R),1);
-% Ten-edge FDR WITHIN each recording/geometry; missing/NaN edges excluded.
-[~,~,ic]=unique(strcat(R.File,'|',string(R.WindowSeconds),'|',string(R.Overlap)));
-for i=1:max(ic)
- idx=find(ic==i);R.SurrogateQ(idx)=music2_bh(R.SurrogateP(idx));
-end
-R.SurvivesShift=double(R.SurrogateQ<P.RobustAlpha);
-R.SurvivesShift(~isfinite(R.SurrogateQ))=NaN; % unavailable is NOT a negative result
-writetable(R,fullfile(D,'ALL_EDGES_ALL_GEOMETRIES.csv'));
-writetable(Q,fullfile(D,'ALL_GROUP_QC.csv'));
-
-% Explicit CS null-model summary: circularly shifted delta(t) preserves each
-% trajectory's marginal/autocorrelation structure while disrupting alignment.
-SNULL=music2_surrogate_null_summary(R,geom,edgeNames,P);
-writetable(SNULL,fullfile(D,'CS_CIRCULAR_SHIFT_NULL_SUMMARY.csv'));
-
-% Long-format PLV table: one row per file/geometry/edge/frequency band.
-PLV=table();
-if P.RunPLVComparison
- for fi=1:n
-  if isempty(results{fi}),continue;end
-  for gi=1:numel(results{fi})
-   a=results{fi}{gi}; if isempty(a) || ~isfield(a,'PLV'),continue;end
-   for e=1:nEdges
-    for bb=1:numel(P.PLVBandNames)
-     pr=table(a.File,a.Dyad,a.Musician,a.Task,a.WindowSeconds,a.Overlap, ...
-      string(edgeNames{e}),string(P.PLVBandNames{bb}),P.PLVBands(bb,1),P.PLVBands(bb,2),a.PLV(e,bb), ...
-      'VariableNames',{'File','Dyad','Musician','Task','WindowSeconds','Overlap', ...
-      'Edge','Band','LowHz','HighHz','PLV'});
-     PLV=[PLV;pr]; %#ok<AGROW>
-    end
-   end
-  end
- end
- writetable(PLV,fullfile(D,'PLV_ALL_EDGES_ALL_GEOMETRIES.csv'));
-end
-
-% Long-format supplementary spectral connectivity table.  Only the preserved
-% 6.4-s/50%-overlap PRIMARY geometry has finite values by design.
-SPEC=table();
-if P.RunSpectralComparators
- for fi=1:n
-  if isempty(results{fi}),continue;end
-  for gi=1:numel(results{fi})
-   a=results{fi}{gi}; if isempty(a) || ~isfield(a,'Spectral'),continue;end
-   if abs(a.WindowSeconds-P.SpectralWindowSeconds)>1e-9 || ...
-      abs(a.Overlap-P.SpectralWindowOverlap)>1e-12, continue; end
-   for e=1:nEdges
-    sr=table(a.File,a.Dyad,a.Musician,a.Task,a.WindowSeconds,a.Overlap, ...
-     string(edgeNames{e}),a.Spectral(e,1),a.Spectral(e,2),a.Spectral(e,3), ...
-     'VariableNames',{'File','Dyad','Musician','Task','WindowSeconds','Overlap', ...
-     'Edge','Coherence830','ImagCoherence830','DebiasedWPLI830'});
-    SPEC=[SPEC;sr]; %#ok<AGROW>
-   end
-  end
- end
- writetable(SPEC,fullfile(D,'SPECTRAL_CONVENTIONAL_830_PRIMARY_GEOMETRY.csv'));
-end
-save(fullfile(D,'FULL_ROBUSTNESS.mat'),'R','Q','PLV','SPEC','SNULL','results','P','geom','errs','geomErrs','-v7.3');
-
-% PRIMARY Rest-referenced matched comparisons on SIGNED CS.
-% Scientific estimand: DeltaCS = CS(task) - CS(rest).
-% No task inference in the paper is based on |CS(task)|-|CS(rest)|.
-C=music2_signed_cs_task_contrasts(R,geom,edgeNames,0);
-C.SignificanceStars = strings(height(C),1); % line style encodes significance
-writetable(C,fullfile(D,'SIGNED_CS_MATCHED_TASK_VS_REST_BY_GEOMETRY.csv'));
-
-% Reviewer control retained: explicit circular-shift null model for whether
-% observed CS magnitude exceeds chance alignment.  Absolute rho is used only
-% as the TWO-SIDED null statistic; task effects above remain signed DeltaCS.
-save(fullfile(D,'PAPER_CS_CONTROLS.mat'),'SNULL','-v7.3');
-
-% Geometry-level robustness summary: direction and significance consistency.
-GR = music2_geometry_effect_summary(C,edgeNames);
-writetable(GR,fullfile(D,'TASK_EFFECT_GEOMETRY_ROBUSTNESS_SUMMARY.csv'));
-
-% Primary network-level question: do the TEN-edge CS fingerprints change as a
-% vector across tasks? Paired musician-level sign-flip test; repeated musician
-% contexts are averaged BEFORE inference. Test is two-sided and not selected
-% according to which individual edges pass their own FDR threshold.
-OM = music2_network_omnibus(R,geom,edgeNames,P);
-writetable(OM,fullfile(D,'PAIRED_MUSICIAN_NETWORK_OMNIBUS.csv'));
-
-% Conventional EEG comparator using the same matched Rest-vs-task design.
-Craw = music2_raw_eeg_task_contrasts(R,geom,edgeNames);
-writetable(Craw,fullfile(D,'RAW_EEG_MATCHED_TASK_VS_REST_BY_GEOMETRY.csv'));
-
-% Frequency-specific PLV benchmark with the identical matched Rest-vs-task design.
-Cplv=table();
-if P.RunPLVComparison && ~isempty(PLV)
- Cplv=music2_plv_task_contrasts(PLV,geom,edgeNames,P.PLVBandNames);
- writetable(Cplv,fullfile(D,'PLV_MATCHED_TASK_VS_REST_BY_GEOMETRY.csv'));
-end
-
-% Supplementary 8-30 Hz coherence / imaginary coherence / debiased-wPLI
-% benchmarks at the same PRIMARY 6.4-s/50%-overlap geometry as CS.
-Cspectral=table();
-if P.RunSpectralComparators && ~isempty(SPEC)
- Cspectral=music2_spectral_task_contrasts(SPEC,edgeNames,P);
- writetable(Cspectral,fullfile(D,'SPECTRAL_CONVENTIONAL_MATCHED_TASK_VS_REST.csv'));
-end
-
-% Symmetric cross-geometry agreement: all 36 unordered pairs, no anchor.
-BP=table();
-for g1=1:size(geom,1)
- for g2=g1+1:size(geom,1)
-  a=R(R.WindowSeconds==geom(g1,1)&R.Overlap==geom(g1,2),:);
-  b=R(R.WindowSeconds==geom(g2,1)&R.Overlap==geom(g2,2),:);
-  ka=strcat(a.File,'|',a.Edge);kb=strcat(b.File,'|',b.Edge);
-  [~,ia,ib]=intersect(ka,kb);x=a.AbsCS(ia);y=b.AbsCS(ib);
-  good=isfinite(x)&isfinite(y);x=x(good);y=y(good);
-  if numel(x)>=4,rc=music2_sweep_spearman(x,y);else,rc=NaN;end
-  if isempty(x),mae=NaN;else,mae=mean(abs(x-y));end
-  BP=[BP;table(geom(g1,1),geom(g1,2),geom(g2,1),geom(g2,2), ...
-   numel(x),rc,mae,'VariableNames',{'WindowSeconds1','Overlap1', ...
-   'WindowSeconds2','Overlap2','NMatchedEdges','SpearmanAgreement','MeanAbsWeightDifference'})]; %#ok<AGROW>
- end
-end
-% A stripe-sensitivity subrun intentionally contains only ONE geometry
-% (6.4 s / 75% overlap).  In that case there are no cross-geometry pairs,
-% so BP is empty and MATLAB would otherwise create it with no variable names.
-% Give BP its schema explicitly so downstream code is valid for both the
-% normal nine-geometry run and the one-geometry stripe subruns.
-if isempty(BP)
- BP=table('Size',[0 7], ...
-  'VariableTypes',{'double','double','double','double','double','double','double'}, ...
-  'VariableNames',{'WindowSeconds1','Overlap1','WindowSeconds2','Overlap2', ...
-  'NMatchedEdges','SpearmanAgreement','MeanAbsWeightDifference'});
-end
-writetable(BP,fullfile(D,'NETWORK_WEIGHT_ALL_36_GEOMETRY_PAIRS.csv'));
-B=table();
-for gi=1:size(geom,1)
- ix=(BP.WindowSeconds1==geom(gi,1)&BP.Overlap1==geom(gi,2)) | ...
-    (BP.WindowSeconds2==geom(gi,1)&BP.Overlap2==geom(gi,2));
- z=BP(ix,:);
- if isempty(z)
-  medR=NaN; medD=NaN;
- else
-  medR=median(z.SpearmanAgreement,'omitnan');
-  medD=median(z.MeanAbsWeightDifference,'omitnan');
- end
- B=[B;table(geom(gi,1),geom(gi,2),height(z),medR,medD, ...
-  'VariableNames',{'WindowSeconds','Overlap','NPeerGeometries', ...
-  'MedianSpearmanToOtherGeometries','MedianAbsWeightDifferenceToOtherGeometries'})]; %#ok<AGROW>
-end
-writetable(B,fullfile(D,'NETWORK_WEIGHT_SYMMETRIC_GEOMETRY_AGREEMENT.csv'));
-% Reviewer audit: preserve denominator, failed/missing surrogates and matched coverage.
-AUD=table();
-for jj=1:size(geom,1)
- ix=R.WindowSeconds==geom(jj,1)&R.Overlap==geom(jj,2);
- zz=R(ix,:);
- AUD=[AUD;table(geom(jj,1),geom(jj,2),numel(unique(zz.File)),height(zz), ...
- sum(isfinite(zz.SignedCS)),sum(isfinite(zz.SurrogateP)),sum(zz.SurvivesShift==1), ...
- 'VariableNames',{'WindowSeconds','Overlap','Files','EdgeRows','FiniteCS','TestableShifts','SignificantShifts'})]; %#ok<AGROW>
-end
-writetable(AUD,fullfile(D,'GEOMETRY_COMPLETENESS_AUDIT.csv'));
-% The repeated musician is one person across two contexts: report leave-one-context-out.
-L=table();
-for exclusion=0:2
- Z=R;
- if exclusion==1,Z=Z(~(Z.Dyad==2&Z.Musician==2),:);end
- if exclusion==2,Z=Z(~(Z.Dyad==9&Z.Musician==1),:);end
- for jj=1:size(geom,1)
-  for ee=1:numel(edgeNames)
-   for tt=1:6
-    rr=Z(Z.WindowSeconds==geom(jj,1)&Z.Overlap==geom(jj,2)&Z.Edge==edgeNames{ee}&Z.Task==0,:);
-    aa=Z(Z.WindowSeconds==geom(jj,1)&Z.Overlap==geom(jj,2)&Z.Edge==edgeNames{ee}&Z.Task==tt,:);
-    [~,ir,ia]=intersect(strcat(string(rr.Dyad),'_',string(rr.Musician)),strcat(string(aa.Dyad),'_',string(aa.Musician)));
-    d=aa.SignedCS(ia)-rr.SignedCS(ir);d=d(isfinite(d));
-    if isempty(d),md=NaN;else,md=mean(d);end
-    L=[L;table(exclusion,geom(jj,1),geom(jj,2),string(edgeNames{ee}),tt,numel(d),md, ...
-    'VariableNames',{'ExcludedRepeatedContext','WindowSeconds','Overlap','Edge','Task','NMatched','MeanDeltaCS'})]; %#ok<AGROW>
-   end
-  end
- end
-end
-writetable(L,fullfile(D,'REPEATED_MUSICIAN_LEAVE_ONE_CONTEXT_OUT.csv'));
-% Compare CS with conventional RAW EEG Pearson across matched recordings/edges.
-V=table();
-for jj=1:size(geom,1)
- zz=R(R.WindowSeconds==geom(jj,1)&R.Overlap==geom(jj,2),:);
- ok=isfinite(zz.AbsCS)&isfinite(zz.RawEEGPearson);
- if sum(ok)>=5,rval=music2_sweep_spearman(zz.AbsCS(ok),abs(zz.RawEEGPearson(ok)));else,rval=NaN;end
- V=[V;table(geom(jj,1),geom(jj,2),sum(ok),rval, ...
- 'VariableNames',{'WindowSeconds','Overlap','NMatchedEdges','SpearmanAbsCSvsAbsRawEEG'})]; %#ok<AGROW>
-end
-writetable(V,fullfile(D,'CS_VS_CONVENTIONAL_EEG_CORRELATION.csv'));
-
-% Main-paper figure pack only.
-% IMPORTANT: all inferential/QC analyses and CSV/MAT outputs above are retained.
-% This block only limits GRAPHICAL output to figures needed for the manuscript.
-if P.GeneratePaperFigures
-    primary=find(abs(geom(:,1)-6.4)<1e-9 & abs(geom(:,2)-.50)<1e-9);
-    assert(numel(primary)==1,'Primary 6.4-s/50%% geometry is missing.');
-
-    % ---------------- MAIN PAPER ----------------
-    % M1 is generated before this function: observed MDEA method/fit example.
-    % M2: observed scaling-exponent trajectories illustrating CS.
-    music2_append_scaling_example(results,geom(primary,:),names,mainPDF);
-
-    % M3: central result -- six task-minus-Rest five-node CS networks on ONE page.
-    music2_append_compact_primary_cs_networks(C,geom(primary,:),edgeNames,mainPDF);
-
-    % M4: edge x task CS topology summary.
-    music2_append_primary_cs_heatmap(C,geom(primary,:),edgeNames,mainPDF);
-
-    % M5: compact conventional benchmark used for the central claim:
-    % raw Pearson + theta/alpha/beta PLV, shown beside CS task effects.
-    music2_append_compact_main_conventional(C,Craw,Cplv,geom(primary,:),edgeNames,P,mainPDF);
-
-    % Main primary clustered Holm-corrected figure is appended after statistical validation.
-    % All nine geometry-specific omnibus tests are retained in supplementary CSVs.
-
-    % owns stripe-size, renewal, and supplementary-figure generation.
-    % Keep conventional spectral calculations and all numerical CSV/MAT results.
-
-    % Detailed numerical evidence remains in CSV/MAT files even though the
-    % exhaustive figure pages are intentionally suppressed.
-end % GeneratePaperFigures
-
-fprintf('FULL COHORT ROBUSTNESS: %s\n',D);
-
- function progress(~)
-  count=count+1;dt=toc(t0);
-  if isgraphics(h),waitbar(count/n,h,sprintf('%d/%d files | %.1f min elapsed | %.1f min ETA', ...
-   count,n,dt/60,(n-count)*dt/max(count,1)/60));end
- end
-end
-
-
-function out=music2_join_report_lines(lines)
-% Robustly join report text even if a preallocated cell contains [], string,
-% numeric, or missing entries. This avoids MATLAB strjoin type failures.
-if isstring(lines)
-    s=lines(:);
-elseif iscell(lines)
-    s=strings(numel(lines),1);
-    for i=1:numel(lines)
-        v=lines{i};
-        if isempty(v)
-            s(i)="";
-        elseif ischar(v)
-            s(i)=string(v);
-        elseif isstring(v)
-            if isempty(v), s(i)=""; else, s(i)=v(1); end
-        elseif isnumeric(v) || islogical(v)
-            s(i)=string(v);
-        else
-            try
-                s(i)=string(v);
-            catch
-                s(i)="[unprintable]";
-            end
-        end
-    end
-else
-    s=string(lines(:));
-end
-out=char(join(s,newline));
-end
-
-function stars=music2_qstars(q)
-% Conventional FDR-star notation used ONLY for already FDR-adjusted q values.
-if ~isfinite(q)
-    stars='';
-elseif q<0.001
-    stars='***';
-elseif q<0.01
-    stars='**';
-elseif q<0.05
-    stars='*';
-else
-    stars='';
-end
-end
-
 function GR=music2_geometry_effect_summary(C,edgeNames)
 % Symmetric summary: no direction, q, or effect is compared to one geometry.
 GR=table();
@@ -5892,7 +1808,7 @@ for j=1:numel(starts)
  if any(~isfinite(b)),b(~isfinite(b))=mean(b(isfinite(b)));end
  a=(a-mean(a)).*win;b=(b-mean(b)).*win;
  X=fft(a,nfft);Y=fft(b,nfft);X=X(fidx);Y=Y(fidx);
- C(j,:)=X.*conj(Y);A(j,:)=abs(X).^2;B(j,:)=abs(Y).^2;valid(j)=true;
+ C(j,:)=(X.*conj(Y)).';A(j,:)=(abs(X).^2).';B(j,:)=(abs(Y).^2).';valid(j)=true;
 end
 if nnz(valid)<minSegments,return;end
 C=C(valid,:);A=A(valid,:);B=B(valid,:);
@@ -5907,7 +1823,7 @@ function Cspec=music2_spectral_task_contrasts(SPEC,edgeNames,P)
 % Matched task-minus-Rest contrasts for the three supplementary spectral
 % connectivity metrics. FDR family: six task contrasts within edge and metric.
 metrics={'Coherence830','ImagCoherence830','DebiasedWPLI830'};
-metricLabels={'Coherence 8-30 Hz','Imaginary coherence 8-30 Hz','Debiased wPLI 8-30 Hz'};
+metricLabels={'Coherence 8-30 Hz','Absolute imaginary coherency 8-30 Hz','Debiased squared wPLI 8-30 Hz'};
 Cspec=table();
 for mm=1:numel(metrics)
  met=metrics{mm};
@@ -5934,79 +1850,6 @@ for mm=1:numel(metrics)
   ix=Cspec.Metric==metrics{mm} & Cspec.Edge==edgeNames{e};
   Cspec.QwithinEdgeMetric(ix)=music2_bh(Cspec.P(ix));
  end
-end
-end
-
-function music2_append_spectral_comparator_pages(C,Cspec,edgeNames,P,reportPDF)
-% Three supplementary pages: coherence, imaginary coherence and dwPLI.
-% Each page contains six five-node task-minus-Rest networks plus a compact
-% matched edge-by-task CS comparison panel. These are controls, not a ranking.
-metrics={'Coherence830','ImagCoherence830','DebiasedWPLI830'};
-labels={'Coherence (8-30 Hz)','Imaginary coherence (8-30 Hz)','Debiased wPLI (8-30 Hz)'};
-taskLabels={'Coord','C&R','Fam','Unfam','Imp','Listen'};
-for mm=1:numel(metrics)
- met=string(metrics{mm});
- f=figure('Color','w','Position',[40 40 1750 1120]);
- tl=tiledlayout(2,4,'Padding','compact','TileSpacing','compact');
- for task=1:6
-  ax=nexttile;music2_draw_one_spectral_network(ax,Cspec,task,edgeNames,met);
-  title(ax,sprintf('%s - Rest',taskLabels{task}),'FontWeight','bold','FontSize',13);
- end
- % Seventh panel: direct task-effect correspondence with CS at the same geometry.
- ax=nexttile;hold(ax,'on');box(ax,'on');grid(ax,'on');
- aa=C(abs(C.WindowSeconds-P.SpectralWindowSeconds)<1e-9 & ...
-      abs(C.Overlap-P.SpectralWindowOverlap)<1e-12,:);
- bb=Cspec(Cspec.Metric==met,:);
- ka=strcat(aa.Edge,'|',string(aa.Task));kb=strcat(bb.Edge,'|',string(bb.Task));
- [~,ia,ib]=intersect(ka,kb);
- x=bb.MeanDelta(ib);y=aa.MeanDeltaCS(ia);ok=isfinite(x)&isfinite(y);x=x(ok);y=y(ok);
- plot(ax,x,y,'o','MarkerSize',5);xline(ax,0,'k:');yline(ax,0,'k:');
- if numel(x)>=5,rho=music2_sweep_spearman(x,y);else,rho=NaN;end
- xlabel(ax,'Task - Rest conventional connectivity');ylabel(ax,'Task - Rest |CS|');
- title(ax,sprintf('Matched edge/task effects, rho=%.2f',rho),'FontSize',12);
- % Eighth panel: method note for reviewer clarity.
- ax=nexttile;axis(ax,'off');
- text(ax,.03,.95,sprintf(['Spectral control: %s\n\nGeometry: %.1f s / %.0f%% overlap\n' ...
-  'Band: %.0f-%.0f Hz\nWithin-window segments: %.1f s, %.0f%% overlap\n' ...
-  'Minimum segments: %d\n\nSolid edge: BH-FDR q<0.05\nDashed edge: q>=0.05\n' ...
-  'Pale dotted: unavailable\n\nEdge label = mean task - Rest change.\n' ...
-  'dwPLI is left unbiased and may be negative.'], ...
-  labels{mm},P.SpectralWindowSeconds,100*P.SpectralWindowOverlap, ...
-  P.SpectralBandHz(1),P.SpectralBandHz(2),P.SpectralSegmentSec, ...
-  100*P.SpectralSegmentOverlap,P.MinSpectralSegments), ...
-  'VerticalAlignment','top','Interpreter','none','FontSize',11);
- title(tl,sprintf('Supplementary conventional connectivity: %s',labels{mm}), ...
-  'FontSize',18,'FontWeight','bold');
- annotation(f,'textbox',[.16 .004 .68 .028],'String', ...
-  'Same five A/F/M/P/O scalp groups. Spectral controls reproduce the earlier benchmark recipe and are not used to select or tune CS parameters.', ...
-  'HorizontalAlignment','center','EdgeColor','none','FontSize',10,'Interpreter','none');
- append_pdf_page_v22(f,reportPDF);if isgraphics(f),close(f);end
-end
-end
-
-function music2_draw_one_spectral_network(ax,Cspec,task,edgeNames,metric)
-axes(ax);cla(ax);hold(ax,'on');axis(ax,[0 1 0 1]);axis(ax,'off');axis(ax,'equal');
-pos=struct('A',[.50 .91],'F',[.12 .64],'M',[.26 .16],'P',[.74 .16],'O',[.88 .64]);
-zall=Cspec(Cspec.Metric==metric,:);scale=max(abs(zall.MeanDelta(isfinite(zall.MeanDelta))));
-if isempty(scale)||~isfinite(scale)||scale<=0,scale=1;end
-for e=1:numel(edgeNames)
- parts=strsplit(edgeNames{e},'-');p1=pos.(parts{1});p2=pos.(parts{2});
- z=Cspec(Cspec.Metric==metric & Cspec.Edge==edgeNames{e} & Cspec.Task==task,:);
- if isempty(z)||~isfinite(z.MeanDelta(1))
-  plot(ax,[p1(1) p2(1)],[p1(2) p2(2)],':','Color',[.75 .75 .75],'LineWidth',.8);continue;
- end
- d=z.MeanDelta(1);q=z.QwithinEdgeMetric(1);lw=.8+5.5*min(abs(d)/scale,1);
- if d>=0,col=[0 0 0];else,col=[.75 0 0];end
- if isfinite(q)&&q<.05,ls='-';else,ls='--';end
- plot(ax,[p1(1) p2(1)],[p1(2) p2(2)],ls,'Color',col,'LineWidth',lw);
- mid=(p1+p2)/2;text(ax,mid(1),mid(2),sprintf('%+.3f',d),'HorizontalAlignment','center', ...
-  'VerticalAlignment','middle','FontSize',9,'FontWeight','bold','BackgroundColor','w','Margin',1,'Interpreter','none');
-end
-nodes={'A','F','M','P','O'};
-for i=1:numel(nodes)
- p=pos.(nodes{i});plot(ax,p(1),p(2),'o','MarkerSize',9,'MarkerFaceColor',[1 .1 .55], ...
-  'MarkerEdgeColor','k','LineWidth',1);text(ax,p(1),p(2)+.055,nodes{i}, ...
-  'HorizontalAlignment','center','FontSize',12,'FontWeight','bold');
 end
 end
 
@@ -6048,93 +1891,6 @@ for gi=1:size(geom,1)
 end
 end
 
-function music2_append_cs_vs_plv_pages(C,Cplv,geom,edgeNames,bandNames,reportPDF)
-% For each conventional frequency band, show the PLV network and a direct
-% edge-by-task comparison with CS. These are comparisons of task effects,
-% not a competition based on the number of significant edges.
-taskLabels={'Coord','C&R','Fam','Unfam','Imp','Listen'};
-for bb=1:numel(bandNames)
- band=string(bandNames{bb});
- % Page 1: matched PLV task-minus-Rest networks.
- for task=1:6
-  f=figure('Color','w','Position',[50 50 1650 1100]);
-  if size(geom,1)==1
-   tl=tiledlayout(1,1,'Padding','compact','TileSpacing','compact');
-  else
-   tl=tiledlayout(3,3,'Padding','compact','TileSpacing','compact');
-  end
-  for gi=1:size(geom,1)
-   ax=nexttile;
-   music2_draw_one_plv_geometry_network(ax,Cplv,geom(gi,1),geom(gi,2),task,edgeNames,band);
-   title(ax,sprintf('%g s / %g%% overlap',geom(gi,1),100*geom(gi,2)), ...
-    'FontWeight','bold','FontSize',13);
-  end
-  title(tl,sprintf('%s - Rest: %s PLV network',taskLabels{task},band), ...
-   'FontSize',19,'FontWeight','bold');
-  annotation(f,'textbox',[.17 .005 .66 .035], ...
-   'String','Edge label = mean task-minus-Rest PLV. SOLID: q<0.05; DASHED: q>=0.05; pale dotted: unavailable. BH-FDR across six tasks within each edge, band, and geometry.', ...
-   'HorizontalAlignment','center','EdgeColor','none','FontSize',10.5,'Interpreter','none');
-  append_pdf_page_v22(f,reportPDF); if isgraphics(f), close(f); end
- end
-
- % Page 2: direct CS-versus-PLV task-effect comparison.
- f=figure('Color','w','Position',[60 60 1500 950]);
- if size(geom,1)==1
-  tl=tiledlayout(1,1,'Padding','compact','TileSpacing','compact');
- else
-  tl=tiledlayout(3,3,'Padding','compact','TileSpacing','compact');
- end
- for gi=1:size(geom,1)
-  ax=nexttile;hold(ax,'on');box(ax,'on');grid(ax,'on');
-  a=C(C.WindowSeconds==geom(gi,1)&abs(C.Overlap-geom(gi,2))<1e-12,:);
-  b=Cplv(Cplv.WindowSeconds==geom(gi,1)&abs(Cplv.Overlap-geom(gi,2))<1e-12& ...
-         Cplv.Band==band,:);
-  ka=strcat(a.Edge,'|',string(a.Task));kb=strcat(b.Edge,'|',string(b.Task));
-  [~,ia,ib]=intersect(ka,kb);
-  x=b.MeanDeltaPLV(ib);y=a.MeanDeltaCS(ia);
-  ok=isfinite(x)&isfinite(y);x=x(ok);y=y(ok);
-  plot(ax,x,y,'o','MarkerSize',5);xline(ax,0,'k:');yline(ax,0,'k:');
-  if numel(x)>=5,rr=music2_sweep_spearman(x,y);else,rr=NaN;end
-  xlabel(ax,sprintf('Task-Rest Delta PLV (%s)',band));
-  ylabel(ax,'Task-Rest Delta |CS|');
-  title(ax,sprintf('%g s / %g%%, rho=%.2f',geom(gi,1),100*geom(gi,2),rr),'FontSize',11);
- end
- title(tl,sprintf('CS versus conventional %s PLV: matched edge-by-task effects',band), ...
-  'FontSize',17,'FontWeight','bold');
- append_pdf_page_v22(f,reportPDF); if isgraphics(f), close(f); end
-end
-end
-
-function music2_draw_one_plv_geometry_network(ax,Cplv,w,o,task,edgeNames,band)
-axes(ax);cla(ax);hold(ax,'on');axis(ax,[0 1 0 1]);axis(ax,'off');axis(ax,'equal');
-pos=struct('A',[.50 .91],'F',[.12 .64],'M',[.26 .16],'P',[.74 .16],'O',[.88 .64]);
-for e=1:numel(edgeNames)
- parts=strsplit(edgeNames{e},'-');p1=pos.(parts{1});p2=pos.(parts{2});
- z=Cplv(Cplv.WindowSeconds==w & abs(Cplv.Overlap-o)<1e-12 & ...
-         Cplv.Edge==edgeNames{e} & Cplv.Band==band & Cplv.Task==task,:);
- if isempty(z)||~isfinite(z.MeanDeltaPLV(1))
-  plot(ax,[p1(1) p2(1)],[p1(2) p2(2)],':','Color',[.75 .75 .75],'LineWidth',.8);
-  continue;
- end
- d=z.MeanDeltaPLV(1);q=z.QwithinEdgeBand(1);
- lw=.8+5.5*min(abs(d)/.15,1);
- if d>=0,col=[0 0 0];else,col=[.75 0 0];end
- if isfinite(q)&&q<.05,ls='-';else,ls='--';end
- plot(ax,[p1(1) p2(1)],[p1(2) p2(2)],ls,'Color',col,'LineWidth',lw);
- mid=(p1+p2)/2;
- text(ax,mid(1),mid(2),sprintf('%+.2f',d),'HorizontalAlignment','center', ...
-  'VerticalAlignment','middle','FontSize',10,'FontWeight','bold', ...
-  'BackgroundColor','w','Margin',1,'Interpreter','none');
-end
-nodes={'A','F','M','P','O'};
-for i=1:numel(nodes)
- p=pos.(nodes{i});plot(ax,p(1),p(2),'o','MarkerSize',9, ...
-  'MarkerFaceColor',[1 .1 .55],'MarkerEdgeColor','k','LineWidth',1);
- text(ax,p(1),p(2)+.055,nodes{i},'HorizontalAlignment','center', ...
-  'FontSize',13,'FontWeight','bold');
-end
-end
-
 function Craw=music2_raw_eeg_task_contrasts(R,geom,edgeNames)
 % Matched task-minus-Rest changes in absolute raw-EEG Pearson correlation.
 Craw=table();
@@ -6167,185 +1923,12 @@ for gi=1:size(geom,1)
 end
 end
 
-function music2_append_geometry_network_pages(C,geom,edgeNames,reportPDF)
-taskLabels={'Coord','C&R','Fam','Unfam','Imp','Listen'};
-for task=1:6
-    f=figure('Color','w','Position',[50 50 1650 1100]);
-    if size(geom,1)==1
-        tl=tiledlayout(1,1,'Padding','compact','TileSpacing','compact');
-    else
-        tl=tiledlayout(3,3,'Padding','compact','TileSpacing','compact');
-    end
-    for gi=1:size(geom,1)
-        ax=nexttile;
-        music2_draw_one_geometry_network(ax,C,geom(gi,1),geom(gi,2),task,edgeNames);
-        title(ax,sprintf('%g s / %g%% overlap',geom(gi,1),100*geom(gi,2)), ...
-            'FontWeight','bold','FontSize',13);
-    end
-    title(tl,sprintf('%s - Rest: CS network sensitivity to MDEA geometry',taskLabels{task}), ...
-        'FontSize',19,'FontWeight','bold');
-    annotation(f,'textbox',[.20 .005 .60 .035], ...
-        'String','Edge label = mean Delta CS. SOLID: q<0.05; DASHED: q>=0.05; pale dotted: unavailable. BH-FDR across six tasks within each edge and geometry.', ...
-        'HorizontalAlignment','center','EdgeColor','none','FontSize',11,'Interpreter','none');
-    append_pdf_page_v22(f,reportPDF); close(f);
-end
-end
-
-function music2_draw_one_geometry_network(ax,C,w,o,task,edgeNames)
-axes(ax); cla(ax); hold(ax,'on'); axis(ax,[0 1 0 1]); axis(ax,'off'); axis(ax,'equal');
-pos=struct('A',[.50 .91],'F',[.12 .64],'M',[.26 .16],'P',[.74 .16],'O',[.88 .64]);
-for e=1:numel(edgeNames)
-    parts=strsplit(edgeNames{e},'-'); p1=pos.(parts{1}); p2=pos.(parts{2});
-    z=C(C.WindowSeconds==w & abs(C.Overlap-o)<1e-12 & C.Edge==edgeNames{e} & C.Task==task,:);
-    if isempty(z) || ~isfinite(z.MeanDeltaCS(1))
-        plot(ax,[p1(1) p2(1)],[p1(2) p2(2)],':','Color',[.75 .75 .75],'LineWidth',.8);
-        continue;
-    end
-    d=z.MeanDeltaCS(1); q=z.QwithinEdge(1);
-    lw=.8+5.5*min(abs(d)/.25,1);
-    if d>=0, col=[0 0 0]; else, col=[.75 0 0]; end
-    if isfinite(q) && q<.05, ls='-'; else, ls='--'; end
-    plot(ax,[p1(1) p2(1)],[p1(2) p2(2)],ls,'Color',col,'LineWidth',lw);
-    mid=(p1+p2)/2;
-    % Offset each edge annotation perpendicular to its line; stable across tasks.
-    vec=p2-p1; normal=[-vec(2) vec(1)]/max(norm(vec),eps);
-    if dot(normal,mid-[.5 .52])<0,normal=-normal;end
-    mid=mid+.055*normal;
-    lab=sprintf('%+.2f',d);
-    text(ax,mid(1),mid(2),lab,'HorizontalAlignment','center','VerticalAlignment','middle', ...
-        'FontSize',13,'FontWeight','bold','BackgroundColor','w','Margin',1.5,'Interpreter','none');
-end
-nodes={'A','F','M','P','O'};
-for i=1:numel(nodes)
-    p=pos.(nodes{i});
-    plot(ax,p(1),p(2),'o','MarkerSize',9,'MarkerFaceColor',[1 .1 .55], ...
-        'MarkerEdgeColor','k','LineWidth',1);
-    % Keep the two bottom labels outside the pentagon for visibility.
-    if nodes{i}=="M"
-        tx=p(1)-.035; ty=p(2)-.070; ha='right'; va='top';
-    elseif nodes{i}=="P"
-        tx=p(1)+.035; ty=p(2)-.070; ha='left'; va='top';
-    else
-        tx=p(1); ty=p(2)+.055; ha='center'; va='bottom';
-    end
-    text(ax,tx,ty,nodes{i},'HorizontalAlignment',ha,'VerticalAlignment',va, ...
-        'FontSize',16,'FontWeight','bold');
-end
-end
-
-function music2_append_geometry_consensus_page(GR,edgeNames,reportPDF)
-taskLabels={'Coord','C&R','Fam','Unfam','Imp','Listen'};
-f=figure('Color','w','Position',[50 50 1650 1050]);
-tl=tiledlayout(2,3,'Padding','compact','TileSpacing','compact');
-for task=1:6
-    ax=nexttile; hold(ax,'on'); axis(ax,[0 1 0 1]); axis(ax,'off'); axis(ax,'equal');
-    pos=struct('A',[.50 .91],'F',[.12 .64],'M',[.26 .16],'P',[.74 .16],'O',[.88 .64]);
-    for e=1:numel(edgeNames)
-        z=GR(GR.Edge==edgeNames{e} & GR.Task==task,:);
-        if isempty(z) || ~isfinite(z.MedianDeltaCS(1)), continue; end
-        parts=strsplit(edgeNames{e},'-'); p1=pos.(parts{1}); p2=pos.(parts{2});
-        d=z.MedianDeltaCS(1); n=z.NGeometries(1); ns=z.NFDRSignificant(1);
-        same=z.DirectionConsistency(1);
-        lw=.8+5.5*min(abs(d)/.25,1);
-        if d>=0, col=[0 0 0]; else, col=[.75 0 0]; end
-        if isfinite(same) && same>=.80, ls='--'; else, ls=':'; end
-        plot(ax,[p1(1) p2(1)],[p1(2) p2(2)],ls,'Color',col,'LineWidth',lw);
-        mid=(p1+p2)/2;
-        lab=sprintf('%+.2f | sig %d/%d | dir %.0f%%',d,ns,n,100*same);
-        text(ax,mid(1),mid(2),lab,'HorizontalAlignment','center','FontSize',8.5, ...
-            'FontWeight','bold','BackgroundColor','w','Margin',1,'Interpreter','none');
-    end
-    nodes={'A','F','M','P','O'};
-    for i=1:numel(nodes)
-        p=pos.(nodes{i}); plot(ax,p(1),p(2),'o','MarkerSize',8,'MarkerFaceColor',[1 .1 .55], ...
-            'MarkerEdgeColor','k'); text(ax,p(1),p(2)+.05,nodes{i},'HorizontalAlignment','center','FontWeight','bold');
-    end
-    title(ax,taskLabels{task},'FontWeight','bold','FontSize',14);
-end
-title(tl,'Across-geometry consensus: median task-minus-Rest Delta CS, significant geometries, and direction consistency', ...
-    'FontSize',17,'FontWeight','bold');
-annotation(f,'textbox',[.08 .005 .84 .04], ...
-    'String','Consensus dashed: >=80% of geometries agree in direction; dotted: weaker agreement. This page is descriptive; "sig k/n" counts FDR-significant geometries, not a combined p-value.', ...
-    'HorizontalAlignment','center','EdgeColor','none','FontSize',10.5,'Interpreter','none');
-append_pdf_page_v22(f,reportPDF); close(f);
-end
-
-function music2_append_cs_vs_raw_task_effect_page(C,Craw,geom,reportPDF)
-f=figure('Color','w','Position',[60 60 1500 950]);
-tl=tiledlayout(3,3,'Padding','compact','TileSpacing','compact');
-for gi=1:size(geom,1)
-    ax=nexttile; hold(ax,'on'); box(ax,'on'); grid(ax,'on');
-    a=C(C.WindowSeconds==geom(gi,1)&abs(C.Overlap-geom(gi,2))<1e-12,:);
-    b=Craw(Craw.WindowSeconds==geom(gi,1)&abs(Craw.Overlap-geom(gi,2))<1e-12,:);
-    ka=strcat(a.Edge,'|',string(a.Task)); kb=strcat(b.Edge,'|',string(b.Task));
-    [~,ia,ib]=intersect(ka,kb);
-    x=b.MeanDeltaAbsRawEEG(ib); y=a.MeanDeltaCS(ia);
-    ok=isfinite(x)&isfinite(y); x=x(ok); y=y(ok);
-    plot(ax,x,y,'o','MarkerSize',5);
-    xline(ax,0,'k:'); yline(ax,0,'k:');
-    if numel(x)>=5, rr=music2_sweep_spearman(x,y); else, rr=NaN; end
-    xlabel(ax,'Task-Rest Delta |raw EEG Pearson|'); ylabel(ax,'Task-Rest Delta |CS|');
-    title(ax,sprintf('%g s / %g%%, rho=%.2f',geom(gi,1),100*geom(gi,2),rr),'FontSize',11);
-end
-title(tl,'Do task-related CS changes merely reproduce conventional raw-EEG correlation changes?', ...
-    'FontSize',17,'FontWeight','bold');
-append_pdf_page_v22(f,reportPDF); close(f);
-end
-
 function q=music2_bh(p)
 q=nan(size(p));ok=find(isfinite(p));if isempty(ok),return;end
 [ps,order]=sort(p(ok));m=numel(ps);adj=ps.*m./(1:m)';
 adj=flipud(cummin(flipud(adj)));adj=min(1,adj);
 q(ok(order))=adj;
 end
-function music2_append_pilot_pages(OUT,reportPDF)
-D=fullfile(OUT,'WINDOW_OVERLAP_SENSITIVITY');
-% MATLAB exportgraphics cannot append a pre-existing PDF as a PDF input;
-% reproduce pilot figures from saved data, without creating separate PDFs.
-mat=fullfile(D,'SWEEP_RAW.mat');if ~isfile(mat),return;end
-s=load(mat,'T','S','traces','P');T=s.T;S=s.S;traces=s.traces;P=s.P;
-f=figure('Color','w','Position',[100 100 1400 900]);tl=tiledlayout(2,2,'Padding','compact');
-metrics={'FiniteFraction','MeanFitR2','SDDelta','ApproxNeff'};
-ylabels={'Finite delta fraction','Mean entropy fit R^2','Within-recording SD(delta)','Approximate effective N'};
-for m=1:4
- nexttile;hold on;
- for w=P.SweepWindowSeconds
-  a=T(T.WindowSeconds==w,:);plot(a.Overlap,a.(metrics{m}),'.','MarkerSize',12);
-  b=S(S.WindowSeconds==w,:);
-  plot(b.Overlap,b.(music2_sweep_summary_field(metrics{m})),'-o','DisplayName',sprintf('%g s',w));
- end
- xlabel('Overlap');ylabel(ylabels{m});xticks(P.SweepOverlaps);grid on;
- if m==1,legend('Location','best');end
-end
-title(tl,'Pilot numerical QC: representative electrodes only');
-append_pdf_page_v22(f,reportPDF); if isgraphics(f), close(f); end
-if isempty(traces),return;end
-first=traces(1).File;
-f=figure('Color','w','Position',[100 100 1550 1100]);tl=tiledlayout(3,3,'Padding','compact');
-for wi=1:3,for oi=1:3
- nexttile;idx=find([traces.WindowSeconds]==P.SweepWindowSeconds(wi)& ...
- [traces.Overlap]==P.SweepOverlaps(oi)&string({traces.File})==first,1);
- if isempty(idx),continue;end
- plot(traces(idx).TimeSeconds,traces(idx).Delta(:,2),'k.-');grid on;
- title(sprintf('%g s / %.0f%%',P.SweepWindowSeconds(wi),100*P.SweepOverlaps(oi)));
- xlabel('Time (s)');ylabel('delta');
-end,end
-ax=findall(f,'Type','axes');linkaxes(ax,'x');
-title(tl,['Same physical EEG interval: ' char(first)],'Interpreter','none');
-append_pdf_page_v22(f,reportPDF); if isgraphics(f), close(f); end
-f=figure('Color','w','Position',[100 100 1500 1050]);tl=tiledlayout(3,3,'Padding','compact');
-for wi=1:3,for oi=1:3
- nexttile;idx=find([traces.WindowSeconds]==P.SweepWindowSeconds(wi)& ...
- [traces.Overlap]==P.SweepOverlaps(oi)&string({traces.File})==first,1);
- if isempty(idx),continue;end
- imagesc(abs(traces(idx).CS),[0 1]);axis square;
- xticks(1:4);yticks(1:4);xticklabels(P.SweepChannels);yticklabels(P.SweepChannels);
- title(sprintf('%g s / %.0f%%',P.SweepWindowSeconds(wi),100*P.SweepOverlaps(oi)));
-end,end
-colorbar;title(tl,['Pilot representative electrodes, NOT five-group network: ' char(first)],'Interpreter','none');
-append_pdf_page_v22(f,reportPDF); if isgraphics(f), close(f); end
-end
-
 function S=music2_surrogate_null_summary(R,geom,edgeNames,P)
 % Summarize the already-computed circular-shift CS null model.
 S=table();
@@ -6356,7 +1939,7 @@ for gi=1:size(geom,1)
    avail=isfinite(z.SurrogateP); pass=isfinite(z.SurrogateQ)&z.SurrogateQ<P.RobustAlpha;
    if any(avail), medp=median(z.SurrogateP(avail)); else, medp=NaN; end
    S=[S;table(geom(gi,1),geom(gi,2),task,string(edgeNames{e}),height(z),sum(avail),sum(pass), ...
-    mean(pass(avail),'omitnan'),mean(z.AbsCS,'omitnan'),mean(z.NullMeanAbsCS,'omitnan'),mean(z.Null95AbsCS,'omitnan'),medp, ...
+    mean(pass(avail),'omitnan'),mean(z.AbsCS(avail),'omitnan'),mean(z.NullMeanAbsCS,'omitnan'),mean(z.Null95AbsCS,'omitnan'),medp, ...
     'VariableNames',{'WindowSeconds','Overlap','Task','Edge','NRows','NSurrogateAvailable','NSurviveFDR', ...
     'FractionSurviveFDR','MeanObservedAbsCS','MeanNullAbsCS','MeanNull95AbsCS','MedianSurrogateP'})]; %#ok<AGROW>
   end
@@ -6383,65 +1966,10 @@ for gi=1:size(geom,1),for e=1:numel(edgeNames)
 end,end
 end
 
-function C=music2_abs_cs_reference_contrasts(R,geom,edgeNames,refTask,targetTasks,refName)
-C=table();
-for gi=1:size(geom,1),for e=1:numel(edgeNames),for task=targetTasks
- rr=R(R.WindowSeconds==geom(gi,1)&abs(R.Overlap-geom(gi,2))<1e-12&R.Edge==edgeNames{e}&R.Task==refTask,:);
- aa=R(R.WindowSeconds==geom(gi,1)&abs(R.Overlap-geom(gi,2))<1e-12&R.Edge==edgeNames{e}&R.Task==task,:);
- [~,ir,ia]=intersect(strcat(string(rr.Dyad),'_',string(rr.Musician)),strcat(string(aa.Dyad),'_',string(aa.Musician)));
- x=rr.AbsCS(ir);y=aa.AbsCS(ia);ok=isfinite(x)&isfinite(y);x=x(ok);y=y(ok);
- if numel(x)>=5&&any(y~=x),p=signrank(y,x);else,p=NaN;end
- if isempty(x),md=NaN;else,md=mean(y-x);end
- C=[C;table(geom(gi,1),geom(gi,2),string(edgeNames{e}),task,string(refName),numel(x),md,p, ...
-  'VariableNames',{'WindowSeconds','Overlap','Edge','Task','Reference','NMatched','MeanDeltaCS','P'})]; %#ok<AGROW>
-end,end,end
-C.QwithinEdge=nan(height(C),1);
-for gi=1:size(geom,1),for e=1:numel(edgeNames)
- ix=C.WindowSeconds==geom(gi,1)&abs(C.Overlap-geom(gi,2))<1e-12&C.Edge==edgeNames{e};C.QwithinEdge(ix)=music2_bh(C.P(ix));
-end,end
-end
-
-function OM=music2_network_omnibus_reference(R,geom,edgeNames,P,refTask,targetTasks)
-OM=table();
-for gi=1:size(geom,1)
- z=R(R.WindowSeconds==geom(gi,1)&abs(R.Overlap-geom(gi,2))<1e-12,:);
- for task=targetTasks
-  rr=z(z.Task==refTask,:);aa=z(z.Task==task,:);contexts=unique(strcat(string(rr.Dyad),'_',string(rr.Musician)));
-  d=nan(numel(contexts),numel(edgeNames));ids=strings(numel(contexts),1);
-  for ci=1:numel(contexts),ids(ci)=contexts(ci);for e=1:numel(edgeNames)
-   ix=strcat(string(rr.Dyad),'_',string(rr.Musician))==contexts(ci)&rr.Edge==edgeNames{e};
-   iy=strcat(string(aa.Dyad),'_',string(aa.Musician))==contexts(ci)&aa.Edge==edgeNames{e};
-   if sum(ix)==1&&sum(iy)==1,a=rr.AbsCS(ix);b=aa.AbsCS(iy);if isfinite(a)&&isfinite(b),d(ci,e)=b-a;end,end
-  end,end
-  valid=all(isfinite(d),2);d=d(valid,:);ids=ids(valid);assert(~any(startsWith(ids,"9_")),'Dyad 9 leaked into omnibus.');
-  n=size(d,1);effect=NaN;stat=NaN;p=NaN;
-  if n>=5&&any(d(:)~=0),effect=norm(mean(d,1));stat=effect^2;rs=RandStream('mt19937ar','Seed',P.OmnibusSeed+7000+gi*101+task);null=nan(P.OmnibusPermutations,1);
-   for b=1:P.OmnibusPermutations,sgn=2*(rand(rs,n,1)>.5)-1;null(b)=sum(mean(d.*sgn,1).^2);end;p=(1+sum(null>=stat))/(P.OmnibusPermutations+1);end
-  OM=[OM;table(geom(gi,1),geom(gi,2),task,n,effect,stat,p,'VariableNames',{'WindowSeconds','Overlap','Task','NUniqueMusicians','NormMeanDeltaCS','SquaredNetworkStatistic','PermutationP'})]; %#ok<AGROW>
- end
-end
-OM.QAcrossTasks=nan(height(OM),1);for gi=1:size(geom,1),ix=OM.WindowSeconds==geom(gi,1)&abs(OM.Overlap-geom(gi,2))<1e-12;OM.QAcrossTasks(ix)=music2_bh(OM.PermutationP(ix));end
-end
-
-function H=music2_temporal_hf_proxy_control(R,geom,edgeNames)
-% Association of task-minus-Rest temporal 30-45 Hz log-power change with
-% task-minus-Rest |CS|. Restrict to A-* edges; this is an EEG artifact proxy.
-H=table();audEdges=startsWith(string(edgeNames),'A-');ae=string(edgeNames(audEdges));
-for gi=1:size(geom,1),for e=1:numel(ae),for task=1:6
- rr=R(R.WindowSeconds==geom(gi,1)&abs(R.Overlap-geom(gi,2))<1e-12&R.Edge==ae(e)&R.Task==0,:);
- aa=R(R.WindowSeconds==geom(gi,1)&abs(R.Overlap-geom(gi,2))<1e-12&R.Edge==ae(e)&R.Task==task,:);
- [~,ir,ia]=intersect(strcat(string(rr.Dyad),'_',string(rr.Musician)),strcat(string(aa.Dyad),'_',string(aa.Musician)));
- dx=aa.TemporalHFLogPower(ia)-rr.TemporalHFLogPower(ir);dy=aa.AbsCS(ia)-rr.AbsCS(ir);ok=isfinite(dx)&isfinite(dy);dx=dx(ok);dy=dy(ok);
- if numel(dx)>=5&&std(dx)>0&&std(dy)>0,rho=music2_sweep_spearman(dx,dy);else,rho=NaN;end
- H=[H;table(geom(gi,1),geom(gi,2),ae(e),task,numel(dx),mean(dx,'omitnan'),mean(dy,'omitnan'),rho, ...
-  'VariableNames',{'WindowSeconds','Overlap','Edge','Task','NMatched','MeanDeltaTemporalHFdB','MeanDeltaCS','SpearmanRho'})]; %#ok<AGROW>
-end,end,end
-end
-
 function OM=music2_network_omnibus(R,geom,edgeNames,P)
 % Paired multivariate task-vs-Rest test on ten-edge signed-CS fingerprint.
 % Unit of inference is the unique musician, NOT the overlapping delta window.
-% Dyad 9 is excluded at file discovery; remaining musicians are independent.
+% Dyad 9 is excluded at file discovery. Inference assumes independent musicians.
 % Complete ten-edge networks only: fixed dimension avoids changing edge set.
 OM=table();
 for gi=1:size(geom,1)
@@ -6487,22 +2015,1688 @@ for gi=1:size(geom,1)
 end
 end
 
-function music2_stripe_sensitivity(files,P,OUT,suppPDF)
-% Full-cohort, supplementary-only stripe sensitivity at 6.4s/75% overlap.
-% Identical raw files, montage, tests, and windows; ONLY StripeWidth changes.
-% 0.18 is the central/primary stripe and is taken from the main run.
-% The extended 0.05-0.30 grid diagnoses estimator behavior without using
-% task significance to choose a stripe.
-D=fullfile(OUT,'STRIPE_SIZE_SENSITIVITY');if ~isfolder(D),mkdir(D);end
-% The unified driver intentionally passes '' for the legacy supplement PDF.
-% Resolve it here so exportgraphics always receives a filename with .pdf.
-if nargin<4 || isempty(suppPDF) || (isstring(suppPDF) && strlength(suppPDF)==0)
-    suppPDF=fullfile(D,'STRIPE_SENSITIVITY_DIAGNOSTICS.pdf');
+function music2_audit(files,results,R,P,D)
+% Reconcile the submitted manuscripts' denominators using actual input coverage.
+[~,~,edges,I,J]=music2_regions();
+n=numel(files);tasks=zeros(n,1);
+for k=1:n
+    t=regexp(files(k).name,'_T(\d+)_','tokens','once','ignorecase');
+    tasks(k)=str2double(t{1});
 end
-suppPDF=char(suppPDF);
-[~,~,suppExt]=fileparts(suppPDF);
-if isempty(suppExt), suppPDF=[suppPDF '.pdf']; end
+summary=table();
+for w=P.SweepWindowSeconds
+    for o=P.SweepOverlaps
+        for t=-1:6
+            use=R.WindowSeconds==w & R.Overlap==o;
+            if t>=0,use=use & R.Task==t;end
+            z=R(use,:);
+            expected=10*sum(t<0 | tasks==t);
+            paired=isfinite(z.AbsCS)&isfinite(z.RawEEGPearson);
+            shift=isfinite(z.SurrogateP);
+            below=z.ShiftStatus=="ROI below channel threshold";
+            few=z.ShiftStatus=="too few paired finite windows";
+            flat=z.ShiftStatus=="constant trajectory";
+            noShift=z.ShiftStatus=="no eligible circular shifts";
+            failed=z.ShiftStatus=="shift calculation failed";
+            absent=expected-height(z);
+            assert(absent>=0 && expected==absent+sum(below|few|flat|noShift|failed)+sum(shift), ...
+                'Mismatch in circular-shift denominator.');
+            row=table(w,o,t,expected,height(z),absent,sum(below),sum(few),sum(flat), ...
+                sum(noShift),sum(failed),sum(shift),sum(z.SurvivesShift==1), ...
+                sum(isfinite(z.SignedCS)),sum(isfinite(z.SignedCS)&~isfinite(z.RawEEGPearson)),sum(paired), ...
+                'VariableNames',{'WindowSeconds','Overlap','Task','ExpectedEdges','RecordedRows', ...
+                'ShortRecordingEdges','ChannelThreshold','TooFewWindows','ConstantTrajectory', ...
+                'NoAllowedShifts','ShiftErrors','TestableShifts','SurvivedBH','FiniteCS', ...
+                'FiniteCSMissingRaw','MatchedRawAndCS'});
+            summary=[summary;row]; %#ok<AGROW>
+        end
+    end
+end
+writetable(summary,fullfile(D,'EDGE_DENOMINATORS_BY_TASK.csv'));
+a=summary(summary.Task==-1,:);b=summary(summary.Task==0,:);
+primary=a.WindowSeconds==P.WindowSeconds & a.Overlap==P.Overlap;
+fid=fopen(fullfile(D,'COVERAGE_NOTES.txt'),'w');
+fprintf(fid,'Task -1 pools Rest (T00) and T01-T06. Task 0 is Rest alone. Each recording contributes up to ten edges per geometry.\n');
+fprintf(fid,'All geometries including Rest   %d possible, %d tested, %d passed BH. Rest alone   %d tested.\n',sum(a.ExpectedEdges),sum(a.TestableShifts),sum(a.SurvivedBH),sum(b.TestableShifts));
+fprintf(fid,'Primary pooled |CS| vs |Pearson r|   %d matched of %d possible recording-edge entries.\n',a.MatchedRawAndCS(primary),a.ExpectedEdges(primary));
+fprintf(fid,'Threshold, paired-window, constant, shift eligibility and error columns are mutually exclusive reasons for missing tests. Short recordings have no geometry rows.\n');
+fprintf(fid,'Raw comparisons require finite CS and Pearson r. Inspect ALL_EDGES_ALL_GEOMETRIES and ALL_GROUP_QC for individual records.\n');
+fprintf(fid,'Counts use only the recordings supplied for each condition after cohort exclusions.\n');
+fclose(fid);
+% Use identical numbers of consecutive primary windows. Preserve any missing
+% observations in their original positions. No resampling or concatenation.
+records=cell(n,1); N=nan(n,1);step=N; win=N;
+for k=1:n
+    for gi=1:numel(results{k})
+        u=results{k}{gi};
+        if isempty(u)||u.WindowSeconds~=P.WindowSeconds||u.Overlap~=P.Overlap,continue;end
+        records{k}=u; N(k)=u.NWindows;step(k)=u.StepSeconds;win(k)=u.WindowSamples/u.Fs;
+    end
+end
+K=min(N,[],'omitnan');
+assert(isfinite(K)&&K>=P.RobustMinSamples,'No primary series for common-length check.');
+list=cell(n,1);
+for k=1:n
+    u=records{k};if isempty(u),continue;end
+    r=nan(10,1);paired=zeros(10,1);
+    for e=1:10
+        xy=u.Delta(1:K,[I(e) J(e)]);keep=all(isfinite(xy),2);paired(e)=nnz(keep);
+        if paired(e)<P.RobustMinSamples,continue;end
+        z=xy(keep,:);
+        if any(std(z,0,1)==0),continue;end
+        r(e)=corr(z(:,1),z(:,2),'Type','Spearman');
+    end
+    list{k}=table(repmat(u.File,10,1),repmat(u.Dyad,10,1),repmat(u.Musician,10,1), ...
+        repmat(u.Task,10,1),string(edges(:)),repmat(N(k),10,1),repmat(K,10,1), ...
+        repmat(win(k)+(K-1)*step(k),10,1),paired,u.CS(:),r, ...
+        'VariableNames',{'File','Dyad','Musician','Task','Edge','FullWindows', ...
+        'FirstK','SecondsCovered','ValidFirstK','FullCS','TruncatedCS'});
+end
+T=vertcat(list{~cellfun(@isempty,list)});
+writetable(T,fullfile(D,'COMMON_LENGTH_EDGES.csv'));
+id=strcat(string(T.Dyad),"_",string(T.Musician));
+key=id+"|"+T.Edge;
+rest=find(T.Task==0);
+[ok,ix]=ismember(key,key(rest));
+keep=find(ok & T.Task~=0);
+ref=rest(ix(keep));
+A=T(keep,{'File','Task','Edge'});A.PersonID=id(keep);
+A.FullDelta=T.FullCS(keep)-T.FullCS(ref);
+A.TruncatedDelta=T.TruncatedCS(keep)-T.TruncatedCS(ref);
+A.Matched=isfinite(A.FullDelta)&isfinite(A.TruncatedDelta);
+writetable(A,fullfile(D,'COMMON_LENGTH_PAIRED_CHANGES.csv'));
+S=table();
+for t=1:6
+    a=A(A.Task==t & A.Matched,:);
+    people=unique(a.PersonID);v=nan(numel(people),2);
+    for p=1:numel(people)
+        rows=a.PersonID==people(p);
+        v(p,:)=[mean(a.FullDelta(rows)) mean(a.TruncatedDelta(rows))];
+    end
+    diff=v(:,2)-v(:,1);
+    row=table(t,K,numel(people),height(a),mean(v(:,1)),mean(v(:,2)),mean(diff),mean(abs(diff)), ...
+        'VariableNames',{'Task','FirstK','NMusicians','NMatchedEdges','FullDeltaCS','TruncatedDeltaCS', ...
+        'MeanTruncatedMinusFull','MeanAbsoluteDifference'});
+    S=[S;row]; %#ok<AGROW>
+end
+writetable(S,fullfile(D,'COMMON_LENGTH_SENSITIVITY.csv'));
+end
 
+%% Musician-level inference
+
+function music2_validation(M)
+% Test each musical task against Rest using the original musician-level sign flips.
+D=fullfile(M,'FULL_COHORT_ROBUSTNESS');
+R=readtable(fullfile(D,'ALL_EDGES_ALL_GEOMETRIES.csv'));
+C=readtable(fullfile(D,'SIGNED_CS_MATCHED_TASK_VS_REST_BY_GEOMETRY.csv'));
+V=fullfile(M,'UNIFIED_PUBLICATION','STATISTICAL_VALIDATION');
+if ~isfolder(V),mkdir(V);end
+C.GlobalBH=final_bh(C.P); C.GlobalBY=min(1,C.GlobalBH*sum(1./(1:sum(isfinite(C.P)))));
+C.GlobalBY(~isfinite(C.GlobalBH))=NaN;
+writetable(C,fullfile(V,'GLOBAL_540_CONTRAST_FDR.csv'));
+% VERIFIED COHORT: Dyad 9 excluded, with 8 dyads and 16 distinct musicians.
+assert(~any(R.Dyad==9),'Dyad 9 leaked into statistical validation.');
+contexts=unique(R(:,{'Dyad','Musician'}),'rows');
+assert(height(contexts)==16,'Expected exactly 16 musician contexts after Dyad 9 exclusion.');
+assert(numel(unique(contexts.Dyad))==8,'Expected exactly 8 dyads.');
+K=contexts;
+K.Context=strcat(string(K.Dyad),'_',string(K.Musician));
+K.PersonID=strcat("P_D",string(K.Dyad),"_M",string(K.Musician));
+assert(numel(unique(K.PersonID))==16,'Expected exactly 16 distinct musicians.');
+writetable(K(:,{'Dyad','Musician','PersonID'}), ...
+ fullfile(V,'MUSICIAN_ID_MAP_USED.csv'));
+R.Context=strcat(string(R.Dyad),'_',string(R.Musician));
+[tf,loc]=ismember(R.Context,K.Context);
+assert(all(tf),'Missing musician identity mapping for one or more contexts.');
+R.PersonID=K.PersonID(loc);
+assert(numel(unique(R.PersonID))==16,'Participant count mismatch.');
+
+taskNames={'Coordination','Call-and-response','Familiar','Unfamiliar','Improvisation','Listening'};
+rng(260924,'twister');
+X=R;
+ X=X(abs(X.WindowSeconds-6.4)<1e-9 & abs(X.Overlap-.50)<1e-12,:);
+ assert(~isempty(X),'Missing primary 6.4-second / 50%% geometry');
+ X.Edge=string(X.Edge);
+ X.Key=strcat(X.Context,'|',string(X.WindowSeconds),'|',string(X.Overlap),'|',X.Edge);
+ ref=X(X.Task==0,:); a=X(X.Task~=0,:);
+ [ok,idx]=ismember(a.Key,ref.Key);
+ assert(all(ok),'Missing Rest for some task recordings.');
+ a.DeltaCS=a.SignedCS-ref.SignedCS(idx);
+
+[T,E,people]=music2_task_inference(a,V,taskNames);
+n=numel(people);
+  % Two-sided participant-level sign-flip p-values, followed by Holm.
+  % One shared sign per musician across the six task contrasts preserves
+  % their dependence. Each task's raw p uses its OWN null distribution;
+  % Holm then controls the six-task family-wise error rate.
+  obs=nan(1,6);for t=1:6,obs(t)=final_studentized(E(:,t));end
+  nPerm=10000; nullT=nan(nPerm,6);
+  for b=1:nPerm
+   flip=2*(rand(n,1)>.5)-1;
+   for t=1:6,nullT(b,t)=final_studentized(E(:,t).*flip);end
+  end
+  rawP=nan(6,1);
+  for t=1:6
+   if sum(isfinite(E(:,t)))>=8
+    rawP(t)=(1+sum(abs(nullT(:,t))>=abs(obs(t))))/(nPerm+1);
+   end
+  end
+  holmP=final_holm(rawP);
+  result=table((1:6)',string(taskNames)',obs',rawP,holmP,holmP<.05, ...
+   'VariableNames',{'Task','TaskLabel','ObservedT','RawPermutationP','HolmFWERP','SignificantHolm05'});
+  writetable(result,fullfile(V,'PRIMARY_6p4s_50pct_NETWORK_SIX_TASK_HOLM.csv'));
+  % Keep a human-readable primary result table with estimates, intervals,
+  % raw and corrected p values in one CSV.
+  current=T(abs(T.Stripe-.18)<1e-10,:);
+  assert(height(current)==6,'Six task estimates expected for central stripe.');
+  current.RawPermutationP=rawP;
+  current.HolmFWERP=holmP;
+  current.SignificantHolm05=holmP<.05;
+  writetable(current,fullfile(V,'PRIMARY_6p4s_50pct_COMPLETE_PRIMARY_RESULTS.csv'));
+writetable(T,fullfile(V,'PRIMARY_6p4s_50pct_CLUSTER_BOOTSTRAP_STRIPE_TASK_CI.csv'));
+
+final_fdr_figure(C,V);
+fid=fopen(fullfile(V,'STATISTICAL_VALIDATION_README.txt'),'w');
+fprintf(fid,'Dyad 9 excluded entirely before processing; 8 dyads and 16 distinct musicians.\n');
+fprintf(fid,'Pointwise BCa intervals use 5000 musician resamples per task. The original percentile limits are retained.\n');
+fprintf(fid,'PRIMARY 6.4s/50%%: 10000 musician-level sign flips for raw two-sided task p-values; Holm-Bonferroni adjustment across six Rest-referenced tasks.\n');
+fprintf(fid,'All 540 edge/task/geometry tests are exploratory robustness diagnostics, not primary inferential claims.\n');
+fprintf(fid,'Holm correction applies to the six Rest contrasts at the primary geometry.\n');
+fprintf(fid,'Permutation inference assumes participant-level sign symmetry under the null.\n');
+fprintf(fid,'No inferential claims should be made from geometry-level counts alone.\n');
+fclose(fid);
+end
+function t=final_studentized(x)
+x=x(isfinite(x));
+if numel(x)<8,t=NaN;
+elseif std(x)==0
+ if mean(x)==0,t=0;else,t=sign(mean(x))*Inf;end
+else,t=mean(x)/(std(x)/sqrt(numel(x)));end
+end
+
+function q=final_holm(p)
+% Holm step-down adjusted p-values; valid for dependent tests when each
+% underlying p-value is valid. NaNs remain NaNs.
+q=nan(size(p));valid=find(isfinite(p)&p>=0&p<=1);
+if isempty(valid),return;end
+[ps,ord]=sort(p(valid));m=numel(p);
+qa=cummax(ps(:).*(m:-1:m-numel(ps)+1)');qa=min(1,qa);
+q(valid(ord))=qa;
+end
+
+function q=final_bh(p)
+q=nan(size(p));valid=find(isfinite(p)&p>=0&p<=1);if isempty(valid),return;end
+[ps,ord]=sort(p(valid));m=numel(ps);
+qs=flipud(cummin(flipud(ps(:).*m./(1:m)')));qs=min(1,qs);
+q(valid(ord))=qs;
+end
+
+function final_fdr_figure(C,V)
+f=figure('Visible','off','Color','w','Position',[100 100 1300 800]);
+vals=[sum(C.QwithinEdge<.05),sum(C.GlobalBH<.05),sum(C.GlobalBY<.05)];
+bar(vals);set(gca,'XTickLabel',{'Within-edge BH','Global BH','Global BY'},'FontSize',14);
+ylabel('Significant contrasts (out of 540)','FontSize',16);
+title('Multiple-comparison sensitivity across all edge/task/geometry tests','FontSize',17);
+final_save_figure(f,V,'S07_GLOBAL_MULTIPLICITY');close(f);
+end
+
+function final_save_figure(f,V,name)
+set(f,'Color','w','Renderer','painters');
+axs=findall(f,'Type','axes');
+for k=1:numel(axs)
+ axs(k).FontSize=14;
+ try,axs(k).XLabel.FontSize=16;end
+ try,axs(k).YLabel.FontSize=16;end
+ try,axs(k).Title.FontSize=17;end
+end
+exportgraphics(f,fullfile(V,[name '.pdf']),'ContentType','vector');
+exportgraphics(f,fullfile(V,[name '.jpg']),'Resolution',600);
+savefig(f,fullfile(V,[name '.fig']));
+end
+
+function [T,E,people] = music2_task_inference(a,V,taskNames)
+% Summarize each task minus Rest for the contributing musicians.
+% Input contains one DeltaCS per person, task and edge at 6.4 s / 50%.
+% The caller seeds rng(260924,'twister') before this function. Preserve the
+% original six sets of bootstrap draws for the subsequent sign-flip tests.
+labels = string(taskNames(:));
+people = unique(string(a.PersonID));
+n = numel(people);
+assert(n>=1 && n<=16 && numel(labels)==6,'Expected up to 16 musicians and six tasks.');
+assert(all(ismember(a.Task,1:6)),'Only T01-T06 rows belong in the task table.');
+[~,ip] = ismember(string(a.PersonID),people);
+[edges,~,ie] = unique(string(a.Edge),'stable');
+assert(numel(edges)==10,'Expected ten distinct ROI pairs at the primary geometry.');
+idx = sub2ind([n 6 10],ip,a.Task,ie);
+assert(numel(unique(idx))==numel(idx),'Duplicate person/task/edge at the primary geometry.');
+D = nan(n,6,10);
+D(idx) = double(a.DeltaCS);
+D(~isfinite(D)) = NaN;
+counts = sum(isfinite(D),3);
+E = mean(D,3,'omitnan');
+
+B = 5000;
+Task = (1:6)';
+T = table(.18*ones(6,1),Task,labels,sum(counts>0,1)',mean(E,1,'omitnan')', ...
+    'VariableNames',{'Stripe','Task','TaskLabel','NPeople','MeanDeltaCS'});
+T.MinEdges = nan(6,1);
+T.MedianEdges = nan(6,1);
+T.NComplete10 = sum(counts==10,1)';
+fullMean = nan(6,1);
+ci = intervalTable(6);
+for t=1:6
+    used = counts(:,t)>0;
+    x = E(used,t);
+    if ~isempty(x)
+        T.MinEdges(t) = min(counts(used,t));
+        T.MedianEdges(t) = median(counts(used,t));
+    end
+    if T.NComplete10(t)>0
+        fullMean(t) = mean(E(counts(:,t)==10,t));
+    end
+    if numel(x)<8, continue; end
+    % Same RNG order and same sample sizes as the original percentile CI.
+    boots = nan(B,1);
+    for b=1:B
+        boots(b) = mean(x(randi(numel(x),numel(x),1)));
+    end
+    ci(t,:) = meanInterval(x,boots);
+end
+afterBootstrap = rng;
+restore = onCleanup(@()rng(afterBootstrap)); %#ok<NASGU>
+T = [T ci];
+S = T(:,{'Task','TaskLabel','NPeople','MeanDeltaCS','MinEdges','MedianEdges','NComplete10'});
+S.MeanComplete10 = fullMean;
+S.CompleteMinusAvailable = fullMean-T.MeanDeltaCS;
+writetable(S,fullfile(V,'PRIMARY_TEN_EDGE_SENSITIVITY.csv'));
+writeMethods(V);
+end
+
+function T = intervalTable(n)
+T = array2table(nan(n,6),'VariableNames',{'CI_Low','CI_High','Percentile_Low', ...
+    'Percentile_High','BiasZ0','Acceleration'});
+T.CIMethod = repmat("N below 8",n,1);
+end
+
+function I = meanInterval(x,boots)
+% Pointwise BCa for the mean. Jackknife influences are proportional to
+% x-mean(x), so the common (n-1) factor cancels in the acceleration.
+I = intervalTable(1);
+raw = prctile(boots,[2.5 97.5]);
+I.Percentile_Low = raw(1);
+I.Percentile_High = raw(2);
+theta = mean(x);
+if all(x==x(1))
+    I.CI_Low = theta;
+    I.CI_High = theta;
+    I.CIMethod = "Degenerate";
+    return
+end
+B = numel(boots);
+% A permutation of the original sample is a tie even if summing in a
+% different order changes the last floating-point bit of its mean.
+tie = abs(boots-theta)<=32*eps(max(1,max(abs(x(:)))));
+prob = (sum(boots<theta & ~tie)+.5*nnz(tie))/B;
+prob = min(1-.5/B,max(.5/B,prob));
+z0 = -sqrt(2)*erfcinv(2*prob);
+d = x-theta;
+acc = sum(d.^3)/(6*sum(d.^2)^1.5);
+I.BiasZ0 = z0;
+I.Acceleration = acc;
+z = -sqrt(2)*erfcinv(2*[.025 .975]);
+den = 1-acc*(z0+z);
+adjusted = .5*erfc(-(z0+(z0+z)./den)/sqrt(2));
+if any(~isfinite(adjusted)) || any(den<=0) || adjusted(1)>=adjusted(2)
+    bounds = raw;
+    I.CIMethod = "Percentile fallback";
+else
+    bounds = prctile(boots,100*adjusted);
+    I.CIMethod = "BCa";
+    if adjusted(1)<.5/B || adjusted(2)>1-.5/B
+        I.CIMethod = "BCa at empirical limit";
+    end
+end
+I.CI_Low = bounds(1);
+I.CI_High = bounds(2);
+end
+
+function writeMethods(V)
+fid = fopen(fullfile(V,'TASK_INFERENCE_METHODS.txt'),'w');
+assert(fid>=0,'Could not save task inference methods.');
+cleanup = onCleanup(@()fclose(fid)); %#ok<NASGU>
+fprintf(fid,'%s\n', ...
+    'All analyses here use stripe 0.18 and the primary 6.4 s windows with 50% overlap.', ...
+    'Primary estimates average finite signed task-minus-Rest differences within musician, then give each contributing musician equal weight.', ...
+    'PRIMARY_TEN_EDGE_SENSITIVITY repeats each mean among musicians with all ten paired edges. The difference is complete minus available.', ...
+    'CI_Low and CI_High give pointwise 95% BCa intervals for means from 5,000 musician resamples. Percentile endpoints use the same draws.', ...
+    'BiasZ0 counts ties at half weight, including roundoff within 32 eps at scale max(1,max(abs(x))).', ...
+    'We limit the bias probability to [0.5/B, 1-0.5/B]. Acceleration uses leave-one-musician-out influences.', ...
+    'CIMethod flags constant samples, endpoint limits and percentile fallback. Small samples can still give unstable coverage. Tests and intervals require n >= 8.', ...
+    'The primary analysis uses twister seed 260924 for the bootstrap draws and subsequent sign flips.', ...
+    'Each test compares one musical task with Rest. The six two-sided p values use a single Holm correction.', ...
+    'Each iteration applies one shared random sign per musician across the six Rest-referenced changes.', ...
+    'The 10,000 sign flips assume sign symmetry under the null. The confidence intervals are pointwise.', ...
+    'All resampling treats musicians as independent. Fixed task order and shared performance conditions limit causal interpretation.');
+end
+
+%% Matched features and IAAFT diagnostics
+
+function features = music2_slow_features(X,starts,nw,fs,vals)
+% Window-level scalp features matched to the MDEA sample and channel masks.
+% X is channels x samples. vals is windows x channels (channel-level delta).
+% Columns: alpha and beta log power, spectral exponent proxy, short-scale DFA1.
+n = numel(starts);
+nc = size(X,1);
+assert(isequal(size(vals),[n nc]),'MDEA window/channel dimensions differ from the EEG.');
+assert(nw>=20 && fs>0 && all(starts>=1 & starts+nw-1<=size(X,2)), ...
+    'Invalid slow-feature window geometry.');
+F = nan(n,4,nc);
+% Periodic Hann taper across the entire MDEA window. Zero padding only
+% interpolates the spectrum. Power uses the standard one-sided PSD integral.
+h = 0.5 - 0.5*cos(2*pi*(0:nw-1)'/nw);
+nf = 2^nextpow2(nw);
+df = fs/nf;
+hz = (1:nf/2-1)'*df;
+alpha = hz>=8 & hz<13;
+beta = hz>=13 & hz<=30;
+fitBand = hz>=4 & hz<=40 & ~alpha;
+% DFA1 on a demeaned integrated profile. At 512 Hz, boxes span 16-256 samples.
+scales = unique(round(fs*logspace(log10(1/32),log10(1/2),12)));
+scales = scales(scales>=4 & scales<=floor(nw/8));
+starts = starts(:)';
+for c = 1:nc
+    ii = find(isfinite(vals(:,c)));
+    if isempty(ii), continue; end
+    % Index a column vector, then reshape explicitly for the one-window case.
+    x = double(X(c,:))';
+    J = (0:nw-1)' + starts(ii);
+    Y = reshape(x(J),nw,[]);
+    good = all(isfinite(Y),1) & max(Y,[],1)>min(Y,[],1);
+    ii = ii(good);
+    if isempty(ii), continue; end
+    Y = Y(:,good);
+    Y = Y - mean(Y,1);
+    Z = fft(h.*Y,nf,1);
+    psd = (2/(fs*sum(h.^2))) * abs(Z(2:nf/2,:)).^2;
+    if fs/2>13 && any(alpha)
+        F(ii,1,c) = positiveLog10(df*sum(psd(alpha,:),1))';
+    end
+    if fs/2>30 && any(beta)
+        F(ii,2,c) = positiveLog10(df*sum(psd(beta,:),1))';
+    end
+    if fs/2>40 && nnz(fitBand)>=8
+        % This is a broad spectral slope. Remaining peaks can bias it.
+        F(ii,3,c) = -columnSlopes(log10(hz(fitBand)),positiveLog10(psd(fitBand,:)));
+    end
+    if numel(scales)>=6
+        F(ii,4,c) = dfa1(Y,scales);
+    end
+end
+% Require exactly the channels that contributed to the ROI delta at each
+% time point. A failed feature cannot silently change the ROI composition.
+features = mean(F,3,'omitnan');
+features(sum(isfinite(F),3)~=sum(isfinite(vals),2)) = NaN;
+end
+
+function v = positiveLog10(x)
+x(~isfinite(x) | x<=0) = NaN;
+v = log10(x);
+end
+
+function slope = columnSlopes(x,Y)
+% One OLS slope per column, with intercept. All selected bins must be finite.
+x = x(:)-mean(x);
+slope = ((x'*Y)/(x'*x))';
+end
+
+function H = dfa1(Y,scales)
+U = cumsum(Y,1);
+n = size(U,1);
+fluct = nan(numel(scales),size(U,2));
+for s = 1:numel(scales)
+    m = scales(s);
+    k = floor(n/m);
+    % Tile from both ends so a short remainder does not always lose the end.
+    Z = reshape([U(1:m*k,:); U(n-m*k+1:n,:)],m,[]);
+    t = (1:m)'-(m+1)/2;
+    t = t/norm(t);
+    residual = Z - mean(Z,1) - t*(t'*Z);
+    mse = reshape(mean(residual.^2,1),2*k,[]);
+    fluct(s,:) = sqrt(mean(mse,1));
+end
+H = columnSlopes(log10(scales(:)),positiveLog10(fluct));
+end
+
+function music2_slow_report(results,P,D,mainFolder)
+if nargin<4,mainFolder='';end
+% Compare signed CS with co-fluctuation of slower EEG features. Always
+% re-estimate the target and comparison on one common recording/edge mask.
+out = fullfile(D,'SLOW_COMPARATORS');
+if ~isfolder(out), mkdir(out); end
+features = ["AlphaLogPower","BetaLogPower","SpectralExponentProxy","DFA1","PowerAdjustedCS"];
+[~,~,edge,i,j,~,roi] = music2_regions();
+edge = string(edge);
+roi = string(roi);
+parts = cell(numel(results),1);
+qc = cell(numel(results),1);
+for f = 1:numel(results)
+    fileRows = results{f};
+    for g = 1:numel(fileRows)
+        a = fileRows{g};
+        if isempty(a) || abs(a.WindowSeconds-P.WindowSeconds)>1e-9 || abs(a.Overlap-P.Overlap)>1e-9
+            continue
+        end
+        assert(isfield(a,'Slow') && isequal(size(a.Slow),[size(a.Delta,1),4,5]), ...
+            'Missing or inconsistent slow-feature trajectories in %s. Recompute primary windows.',a.File);
+        assert(isempty(parts{f}),'Duplicate primary geometry in %s.',a.File);
+        assert(a.Dyad~=9,'Dyad 9 must be excluded before computing features.');
+        qc{f} = table(repmat(string(a.File),5,1),roi(:),repmat(size(a.Delta,1),5,1), ...
+            sum(isfinite(a.Delta),1)',reshape(sum(isfinite(a.Slow),1),4,5)', ...
+            'VariableNames',{'File','ROI','TotalWindows','Delta','Valid'});
+        parts{f} = slowRecording(a,i,j,edge,features,P.RobustMinSamples);
+    end
+end
+ok = ~cellfun(@isempty,parts);
+assert(any(ok),'No primary results for slow EEG comparison.');
+R = vertcat(parts{ok});
+Q = vertcat(qc{ok});
+for k = 1:4
+    Q.(char(features(k))) = Q.Valid(:,k);
+end
+Q.Valid = [];
+writetable(Q,fullfile(out,'SLOW_ROI_WINDOW_COUNTS.csv'));
+writetable(R,fullfile(out,'SLOW_RECORDING_EDGES.csv'));
+A = matchRest(R);
+writetable(A,fullfile(out,'SLOW_MATCHED_CHANGES.csv'));
+[C,S,N] = summaries(A,edge,features);
+writetable(C,fullfile(out,'SLOW_EDGE_TASK_MEANS.csv'));
+writetable(S,fullfile(out,'SLOW_EFFECT_PATTERN.csv'));
+writetable(N,fullfile(out,'SLOW_NETWORK_SUMMARY.csv'));
+slowMethods(out,P);
+if ~isfield(P,'GeneratePaperFigures') || P.GeneratePaperFigures
+    plotComparison(C,S,N,features,P,out,mainFolder);
+end
+end
+
+function R = slowRecording(a,i,j,edges,features,minSamples)
+N = numel(edges)*numel(features);
+File = repmat(string(a.File),N,1);
+Dyad = repmat(double(a.Dyad),N,1);
+Musician = repmat(double(a.Musician),N,1);
+Task = repmat(double(a.Task),N,1);
+Edge = strings(N,1);
+Feature = Edge;
+Status = Edge;
+TotalWindows = repmat(size(a.Delta,1),N,1);
+CSWindows = zeros(N,1);
+MatchedWindows = zeros(N,1);
+MatchedCS = nan(N,1);
+Comparator = nan(N,1);
+q = 0;
+for e = 1:numel(edges)
+    d = a.Delta(:,[i(e) j(e)]);
+    for k = 1:numel(features)
+        q = q+1;
+        Edge(q) = edges(e);
+        Feature(q) = features(k);
+        CSWindows(q) = sum(all(isfinite(d),2));
+        if k<5
+            f = [a.Slow(:,k,i(e)),a.Slow(:,k,j(e))];
+            minN = minSamples;
+        else
+            f = [a.Slow(:,1:2,i(e)),a.Slow(:,1:2,j(e))];
+            minN = max(minSamples,12);
+        end
+        z = [d f];
+        z = z(all(isfinite(z),2),:);
+        MatchedWindows(q) = size(z,1);
+        if size(z,1)<minN
+            Status(q) = "Too few common windows";
+            continue
+        end
+        if any(max(z,[],1)==min(z,[],1))
+            Status(q) = "Constant trajectory";
+            continue
+        end
+        r = tiedrank(z);
+        if k<5
+            c = slowRho(r(:,3:4));
+        else
+            % Partial Spearman correlation. Both endpoints use the SAME
+            % four covariates and intercept, estimated within this recording.
+            B = [ones(size(z,1),1) r(:,3:6)];
+            if rank(B)<5
+                Status(q) = "Rank-deficient power controls";
+                continue
+            end
+            residual = r(:,1:2)-B*(B\r(:,1:2));
+            if any(vecnorm(residual)<1e-9*vecnorm(r(:,1:2)))
+                Status(q) = "No residual variance";
+                continue
+            end
+            c = slowRho(residual);
+        end
+        MatchedCS(q) = slowRho(r(:,1:2));
+        Comparator(q) = c;
+        Status(q) = "OK";
+    end
+end
+R = table(File,Dyad,Musician,Task,Edge,Feature,TotalWindows,CSWindows, ...
+    MatchedWindows,MatchedCS,Comparator,Status);
+end
+
+function v = slowRho(r)
+% Pearson on ranks or on their linear residuals. Constant inputs are undefined.
+r = r-mean(r,1);
+den = norm(r(:,1))*norm(r(:,2));
+if den>0
+    v = min(1,max(-1,(r(:,1)'*r(:,2))/den));
+else
+    v = NaN;
+end
+end
+
+function A = matchRest(R)
+person = "D"+string(R.Dyad)+"_B"+string(R.Musician);
+key = person+"_"+R.Edge+"_"+R.Feature;
+assert(numel(unique(key+"_T"+string(R.Task)))==height(R), ...
+    'Multiple recordings for a musician/condition would change the matched means.');
+base = find(R.Task==0);
+task = find(R.Task>=1 & R.Task<=6);
+[found,b] = ismember(key(task),key(base));
+a = task(found);
+b = base(b(found));
+paired = R.Status(a)=="OK" & R.Status(b)=="OK";
+a = a(paired);
+b = b(paired);
+A = R(a,{'Dyad','Musician','Task','Edge','Feature'});
+A.PersonID = person(a);
+A.TaskWindows = R.MatchedWindows(a);
+A.RestWindows = R.MatchedWindows(b);
+A.DeltaCS = R.MatchedCS(a)-R.MatchedCS(b);
+A.DeltaComparator = R.Comparator(a)-R.Comparator(b);
+end
+
+function [C,S,N] = summaries(A,edges,features)
+% Keep empty cells visible. A comparator can never borrow an unmatched CS mean.
+labels = ["Coordination","Call-and-response","Familiar","Unfamiliar","Improvisation","Listening"];
+[ee,tt,ff] = ndgrid(1:numel(edges),1:6,1:numel(features));
+C = table(reshape(features(ff),[],1),reshape(edges(ee),[],1),tt(:), ...
+    reshape(labels(tt),[],1),'VariableNames',{'Feature','Edge','Task','Condition'});
+C.NMusicians = zeros(height(C),1);
+C.MeanDeltaCS = nan(height(C),1);
+C.MeanDeltaComparator = nan(height(C),1);
+for c = 1:height(C)
+    keep = A.Feature==C.Feature(c) & A.Task==C.Task(c) & A.Edge==C.Edge(c);
+    C.NMusicians(c) = sum(keep);
+    if any(keep)
+        C.MeanDeltaCS(c) = mean(A.DeltaCS(keep));
+        C.MeanDeltaComparator(c) = mean(A.DeltaComparator(keep));
+    end
+end
+S = table(features(:),'VariableNames',{'Feature'});
+S.NMatchedCells = zeros(height(S),1);
+S.Spearman = nan(height(S),1);
+S.MeanCellDeltaCS = nan(height(S),1);
+S.MeanCellDeltaComparator = nan(height(S),1);
+S.MinMusiciansPerCell = nan(height(S),1);
+S.MaxMusiciansPerCell = nan(height(S),1);
+for k = 1:height(S)
+    rows = C(C.Feature==S.Feature(k) & C.NMusicians>0,:);
+    S.NMatchedCells(k) = height(rows);
+    if isempty(rows), continue; end
+    S.MinMusiciansPerCell(k) = min(rows.NMusicians);
+    S.MaxMusiciansPerCell(k) = max(rows.NMusicians);
+    S.MeanCellDeltaCS(k) = mean(rows.MeanDeltaCS);
+    S.MeanCellDeltaComparator(k) = mean(rows.MeanDeltaComparator);
+    if height(rows)>=3
+        S.Spearman(k) = slowRho(tiedrank([rows.MeanDeltaCS rows.MeanDeltaComparator]));
+    end
+end
+N = C(1:numel(edges):end,{'Feature','Task','Condition'});
+N.NMusicians = zeros(height(N),1);
+N.MeanDeltaCS = nan(height(N),1);
+N.MeanDeltaComparator = nan(height(N),1);
+N.MinEdges = nan(height(N),1);
+N.MaxEdges = nan(height(N),1);
+for n = 1:height(N)
+    B = A(A.Feature==N.Feature(n) & A.Task==N.Task(n),:);
+    if isempty(B), continue; end
+    [~,~,id] = unique(B.PersonID);
+    counts = accumarray(id,1);
+    N.NMusicians(n) = numel(counts);
+    N.MinEdges(n) = min(counts);
+    N.MaxEdges(n) = max(counts);
+    N.MeanDeltaCS(n) = mean(accumarray(id,B.DeltaCS,[],@mean));
+    N.MeanDeltaComparator(n) = mean(accumarray(id,B.DeltaComparator,[],@mean));
+end
+N.AdjustedMinusOriginal = nan(height(N),1);
+k = N.Feature=="PowerAdjustedCS";
+N.AdjustedMinusOriginal(k) = N.MeanDeltaComparator(k)-N.MeanDeltaCS(k);
+end
+
+function slowMethods(out,P)
+fid = fopen(fullfile(out,'SLOW_METHODS.txt'),'w');
+assert(fid>=0,'Cannot write slow comparison notes.');
+done = onCleanup(@() fclose(fid)); %#ok<NASGU>
+fprintf(fid,'Within-brain slow EEG comparators\n\n');
+fprintf(fid,'Each feature uses the exact primary MDEA windows (%.1f s, %.0f%% overlap) and channel masks.\n',P.WindowSeconds,100*P.Overlap);
+fprintf(fid,'Compute features on the original preprocessed EEG before per-window MDEA normalization.\n');
+fprintf(fid,'Average channel features within each ROI at each time. If a contributing channel lacks\na feature, leave that ROI-feature window missing. Save window counts for each ROI.\n\n');
+fprintf(fid,'Power uses a demeaned periodic-Hann periodogram across the full window. The FFT length\nis the next power of two. Sum one-sided PSD times bin width, then take log10 per channel.\n');
+fprintf(fid,'Alpha includes 8 to <13 Hz. Beta includes 13 through 30 Hz.\n');
+fprintf(fid,'The spectral proxy is minus the OLS slope of log10 PSD against log10 frequency\nfrom 4 to 40 Hz, excluding the alpha bins. Residual peaks can affect this estimate.\nIt does not separate periodic and aperiodic components.\n');
+fprintf(fid,'DFA1 uses the integrated demeaned EEG, linear detrending in boxes tiled from both ends,\nand the log-log slope of RMS fluctuation across 12 logarithmically spaced scales\nfrom 1/32 to 1/2 second, rounded to distinct samples. Require at least four samples\nand eight boxes per scale and six scales. This slope describes the short fitted range.\n\n');
+fprintf(fid,'Within each recording, compute Spearman correlations between ROIs on the same windows\nfor CS and its comparator. Require at least %d common windows.\n',P.RobustMinSamples);
+fprintf(fid,'PowerAdjustedCS uses partial Spearman correlations of delta after linear regression\nof each ranked delta on an intercept and ranked alpha and beta power from both ROIs.\nRequire at least %d windows, full rank and nonzero residual variation.\n',max(12,P.RobustMinSamples));
+fprintf(fid,'Subtract Rest from each task within musician and edge. Retain only pairs with both\nmeasures in both recordings. Each comparator has its own matched CS sample.\n');
+fprintf(fid,'SLOW_EFFECT_PATTERN reports Spearman correlation across up to 60 finite, paired\nedge-by-task mean changes with equal cell weights. The cells share musicians and Rest.\nNo independence-based p values are computed.\n');
+fprintf(fid,'SLOW_NETWORK_SUMMARY first averages the paired edges available for each musician,\nthen averages musicians equally. The adjustment is a descriptive sensitivity check.\nA remaining association cannot rule out other spectral effects or establish causation.\n');
+end
+
+function plotComparison(C,S,N,features,P,out,mainFolder)
+titles = {'Alpha log power','Beta log power','Spectral exponent proxy','Short-scale DFA1','Power-adjusted CS'};
+fig = figure('Visible','off','Color','white','Position',[80 80 1380 840],'Renderer','painters');
+done = onCleanup(@() close(fig)); %#ok<NASGU>
+layout = tiledlayout(fig,2,3,'TileSpacing','loose','Padding','loose');
+vals = [0; C.MeanDeltaCS; C.MeanDeltaComparator];
+vals = vals(isfinite(vals));
+span = max(.05,max(vals)-min(vals));
+lims = [min(vals)-.08*span max(vals)+.08*span];
+blue = [0.06 .35 .55];
+for k = 1:5
+    ax = nexttile(layout);
+    B = C(C.Feature==features(k) & C.NMusicians>0,:);
+    plot(ax,lims,lims,':','Color',[.48 .48 .48],'LineWidth',1.1);
+    hold(ax,'on');
+    if ~isempty(B)
+        scatter(ax,B.MeanDeltaCS,B.MeanDeltaComparator,29,blue,'filled');
+    end
+    xlim(ax,lims); ylim(ax,lims); axis(ax,'square');
+    set(ax,'FontName','Arial','FontSize',12,'Box','off','TickDir','out');
+    xlabel(ax,'Matched \Delta CS','FontSize',13);
+    ylabel(ax,'Comparator change','FontSize',13);
+    r = sprintf('%.2f',S.Spearman(k));
+    if ~isfinite(S.Spearman(k)), r = 'undefined'; end
+    title(ax,{titles{k},sprintf('Spearman \\rho = %s   (%d cells)',r,S.NMatchedCells(k))},'FontSize',14);
+end
+B = N(N.Feature==features(5),:);
+ax = nexttile(layout);
+h = bar(ax,1:6,[B.MeanDeltaCS B.MeanDeltaComparator],.86,'EdgeColor','none');
+if ~any(B.NMusicians)
+    text(ax,.5,.5,'No paired estimates','Units','normalized','HorizontalAlignment','center');
+end
+h(1).FaceColor = blue;
+h(2).FaceColor = [.78 .36 .13];
+set(ax,'XTick',1:6,'XTickLabel',{'Coord','Call','Fam','Unfam','Improv','Listen'}, ...
+    'FontName','Arial','FontSize',12,'Box','off','TickDir','out');
+xtickangle(ax,35);
+ylabel(ax,'Mean network change','FontSize',13);
+title(ax,{'Network means','Paired within musician'},'FontSize',14);
+legend(ax,h,{'CS','Power-adjusted CS'},'Location','southoutside','Orientation','horizontal','Box','off','FontSize',11);
+title(layout,sprintf('Task minus Rest at %.1f s and %.0f%% overlap',P.WindowSeconds,100*P.Overlap), ...
+    'FontName','Arial','FontSize',17);
+stem = fullfile(out,'SLOW_COMPARATORS');
+exportgraphics(fig,[stem '.pdf'],'ContentType','vector');
+dpi = 600;
+if isfield(P,'PaperDPI'), dpi = P.PaperDPI; end
+exportgraphics(fig,[stem '.jpg'],'Resolution',dpi);
+if ~isempty(mainFolder)
+    exportgraphics(fig,fullfile(mainFolder,'MAIN_FIGURES.pdf'),'ContentType','vector','Append',true);
+    copyfile([stem '.pdf'],fullfile(mainFolder,'Fig08.pdf'));
+    copyfile([stem '.jpg'],fullfile(mainFolder,'Fig08.jpg'));
+    copyfile([stem '.pdf'],fullfile(mainFolder,'VECTOR_PDF','Fig08.pdf'));
+    copyfile([stem '.jpg'],fullfile(mainFolder,'JPG_600DPI','Fig08.jpg'));
+end
+end
+
+function T = music2_window_diagnostics(X,labels,starts,nw,fs,vals,fits,events,P,fi,file,task,g)
+% Per-channel checks for the same windows that enter the primary CS analysis.
+% X is channels x samples. The observed arrays are windows x channels.
+% One independent stream per file and channel keeps parfor scheduling immaterial.
+T = table();
+if isempty(X) || isempty(starts), return; end
+[~,~,~,~,~,~,letters] = music2_regions();
+codes = string(letters);
+nc = size(X,1);
+starts = starts(:);
+n = numel(starts);
+N = n*nc;
+R = P.IAAFTReplicates;
+assert(ismember(g,1:5) && nc<=64 && numel(labels)==nc, 'Invalid ROI or electrode list.');
+assert(isequal(size(vals),size(fits),size(events),[n,nc]), 'Inconsistent primary window data.');
+assert(all(starts>=1 & starts+nw-1<=size(X,2)) && fs>0, 'Invalid window support.');
+assert(P.Rule==1, 'The IAAFT diagnostic requires the deterministic Rule 1 estimator.');
+assert(isscalar(R) && isfinite(R) && (R==0 || (R>=2 && R==fix(R))), ...
+    'Use at least two IAAFT replicates, or zero for event diagnostics only.');
+assert(P.IAAFTMaxIterations>=1 && isfinite(P.IAAFTMaxIterations) && ...
+    P.IAAFTMaxIterations==fix(P.IAAFTMaxIterations), 'Invalid IAAFT iteration cap.');
+
+valid = false(N,1);
+seed = nan(N,1);
+surr = nan(N,R);
+quality = nan(N,6);
+for c = 1:nc
+    % Channel order follows the fixed montage, independent of the worker.
+    key = mod(double(P.IAAFTSeed)+((fi-1)*5+(g-1))*64+c-1,2^32);
+    rs = RandStream('mt19937ar','Seed',key);
+    for w = 1:n
+        row = (c-1)*n+w;
+        seed(row) = key;
+        x = double(X(c,starts(w):starts(w)+nw-1)).';
+        if nw<20 || any(~isfinite(x)) || max(x)-min(x)<=eps(max(abs(x)))
+            continue
+        end
+        valid(row) = true;
+        if R==0 || ~isfinite(vals(row)), continue; end
+        [Y,relerr,niter,status] = iaaftWindows(x,R,P.IAAFTMaxIterations,rs);
+        quality(row,:) = [mean(relerr),max(relerr),mean(niter), ...
+            nnz(status==1),nnz(status==2),nnz(status==3)];
+        for b = 1:R
+            surr(row,b) = MDEAcorrected(Y(:,b),P.StripeWidth,P.Rule,P.ST,P.EN,0);
+        end
+    end
+end
+
+% A failed input has no defined count. Event(1) initializes diffusion only.
+transitions = double(events(:));
+transitions(~valid) = NaN;
+count = sum(isfinite(surr),2);
+mu = nan(N,1);
+sd = nan(N,1);
+if R>0
+    mu = mean(surr,2,'omitnan');
+    sd = std(surr,0,2,'omitnan');
+    sd(count<2) = NaN;
+end
+T = table(repmat(string(file),N,1),repmat(task,N,1),repmat(codes(g),N,1), ...
+    repelem(string(labels(:)),n,1),repmat((1:n)',nc,1),repmat(starts,nc,1), ...
+    repmat(nw,N,1),repmat(fs,N,1),valid,transitions,transitions/(nw/fs), ...
+    vals(:),fits(:),seed,count,mu,sd,quality(:,1),quality(:,2),quality(:,3), ...
+    quality(:,4),quality(:,5),quality(:,6), ...
+    'VariableNames',{'File','Task','ROI','Channel','Window','StartSample', ...
+    'WindowSamples','FsHz','ValidInput','Transitions','EventsPerSecond', ...
+    'ObservedDelta','FitR2','StreamSeed','NFiniteIAAFT','MeanIAAFTDelta', ...
+    'SDIAAFTDelta','MeanSpectrumError','MaxSpectrumError','MeanIterations', ...
+    'NWithinTolerance','NFixedAboveTolerance','NAtLimitAboveTolerance'});
+if R>0, T.IAAFTDelta = surr; end
+end
+
+function [Y,err,niter,status] = iaaftWindows(x,R,cap,rs)
+% Iterative amplitude-adjusted Fourier transform. Alternate magnitude and
+% rank projections, finishing on the exact empirical amplitude distribution.
+n = numel(x);
+mu = mean(x);
+target = abs(fft(x-mu));
+target(1) = 0;
+ref = norm(target);
+amplitudes = sort(x);
+[~,perm] = sort(rand(rs,n,R),1);
+Y = x(perm);
+err = nan(1,R);
+niter = zeros(1,R);
+status = zeros(1,R);
+Z = fft(Y-mu,[],1);
+for it = 1:cap
+    j = find(status==0);
+    k = numel(j);
+    if k==0, break; end
+    F = Z(:,j);
+    mag = abs(F);
+    phase = F./max(mag,realmin);
+    phase(mag==0) = 1;
+    projected = real(ifft(target.*phase,[],1));
+    [~,rankOrder] = sort(projected,1);
+    new = zeros(n,k);
+    linearIndex = rankOrder + n*(0:k-1);
+    new(linearIndex(:)) = repmat(amplitudes,k,1);
+    fixed = all(new==Y(:,j),1);
+    Y(:,j) = new;
+    F = fft(new-mu,[],1);
+    F(1,:) = 0;
+    Z(:,j) = F;
+    err(j) = sqrt(sum((abs(F)-target).^2,1))/ref;
+    niter(j) = it;
+    status(j(fixed)) = 2;
+    status(j(err(j)<=0.01)) = 1;
+end
+status(status==0) = 3;
+end
+
+function music2_write_window_diagnostics(noiseByFile,P,D)
+% Collate independently computed primary-geometry diagnostics on the client.
+% Accept cells of tables, or a nested group cell per file. Missing ROIs are skipped.
+out = fullfile(D,'MDEA_WINDOW_DIAGNOSTICS');
+if ~isfolder(out), mkdir(out); end
+if ~iscell(noiseByFile), noiseByFile = {noiseByFile}; end
+R = P.IAAFTReplicates;
+[~,~,~,~,~,~,letters] = music2_regions();
+codes = string(letters);
+path = fullfile(out,'CHANNEL_WINDOWS.csv');
+series = cell(numel(noiseByFile),1);
+windowStats = cell(size(series));
+grids = zeros(0,2);
+saved = 0;
+for fi = 1:numel(noiseByFile)
+    A = noiseByFile{fi};
+    if iscell(A)
+        A = A(~cellfun(@isempty,A));
+        if isempty(A), continue; end
+        A = vertcat(A{:});
+    end
+    if isempty(A), continue; end
+    assert(istable(A) && numel(unique(A.File))==1,'Expected one recording per file entry.');
+    if R>0
+        assert(ismember('IAAFTDelta',A.Properties.VariableNames) && ...
+            size(A.IAAFTDelta,2)==R,'IAAFT replicate count differs from the checkpoint.');
+    end
+    if saved==0
+        writetable(A,path);
+    else
+        writetable(A,path,'WriteMode','append','WriteVariableNames',false);
+    end
+    saved = saved+1;
+    grids = unique([grids; double(A.WindowSamples(1)),double(A.FsHz(1))],'rows');
+    [found,roiIndex] = ismember(A.ROI,codes);
+    assert(all(found),'Unexpected ROI in MDEA diagnostics.');
+    windowStats{fi} = [roiIndex,A.Transitions,A.ObservedDelta,A.FitR2,A.NFiniteIAAFT, ...
+        A.MeanSpectrumError,A.MaxSpectrumError,A.NWithinTolerance, ...
+        A.NFixedAboveTolerance,A.NAtLimitAboveTolerance];
+    groups = cell(5,1);
+    for g = unique(roiIndex(:))'
+        groups{g} = seriesSpread(A(roiIndex==g,:),R);
+    end
+    series{fi} = vertcat(groups{~cellfun(@isempty,groups)});
+end
+if saved==0
+    warning('music2:EmptyWindowAudit','No primary window diagnostics are available.');
+    return
+end
+S = vertcat(series{~cellfun(@isempty,series)});
+W = vertcat(windowStats{:});
+writetable(S,fullfile(out,'SERIES_SPREAD.csv'));
+writetable(summarizeWindows(W,codes),fullfile(out,'WINDOW_SUMMARY.csv'));
+writetable(summarizeSeries(S,codes),fullfile(out,'SPREAD_SUMMARY.csv'));
+writetable(lagGrid(grids,P),fullfile(out,'LAG_GRID.csv'));
+writeNotes(out,P,saved,numel(noiseByFile));
+end
+
+function T = seriesSpread(A,R)
+% Keep exactly the contributing observed channels at each time point.
+labels = unique(A.Channel,'stable');
+[~,c] = ismember(A.Channel,labels);
+n = max(A.Window);
+nc = numel(labels);
+idx = sub2ind([n nc],A.Window,c);
+assert(numel(unique(idx))==n*nc && numel(idx)==n*nc,'Incomplete channel/window indexing.');
+x = nan(n,nc);
+x(idx) = A.ObservedDelta;
+x(~isfinite(x)) = NaN;
+Z = nan(n*nc,R);
+if R>0
+    Z(idx,:) = A.IAAFTDelta;
+    Z(~isfinite(x(:)),:) = NaN;
+end
+Z = reshape(Z,n,nc,R);
+roi = mean(x,2,'omitnan');
+roiZ = nan(n,R);
+if R>0
+    expected = sum(isfinite(x),2);
+    received = reshape(sum(isfinite(Z),2),n,R);
+    roiZ = reshape(mean(Z,2,'omitnan'),n,R);
+    roiZ(received~=expected | expected==0) = NaN;
+end
+rows = nan(nc+1,9);
+for i = 1:nc
+    rows(i,:) = spread(x(:,i),reshape(Z(:,i,:),n,R));
+end
+rows(end,:) = spread(roi,roiZ);
+T = table(repmat(A.File(1),nc+1,1),repmat(A.Task(1),nc+1,1), ...
+    repmat(A.ROI(1),nc+1,1),[repmat("Channel",nc,1);"ROI"],[labels;A.ROI(1)], ...
+    'VariableNames',{'File','Task','ROI','Level','Series'});
+T = [T,array2table(rows,'VariableNames',{'NWindows','NObserved','NMatched', ...
+    'ObservedSDAll','ObservedSDMatched','WithinWindowIAAFTSD','TrajectoryIAAFTSD', ...
+    'WithinVarianceRatio','TrajectoryVarianceRatio'})];
+end
+
+function z = spread(x,Z)
+observed = isfinite(x);
+z = [numel(x),nnz(observed),0,nan(1,6)];
+if nnz(observed)>=2, z(4) = std(x(observed)); end
+if size(Z,2)<2, return; end
+keep = observed & all(isfinite(Z),2);
+z(3) = nnz(keep);
+if z(3)<2, return; end
+Z = Z(keep,:);
+v = var(x(keep));
+within = mean(var(Z,0,2));
+trajectory = mean(var(Z,0,1));
+z(5:7) = sqrt([v,within,trajectory]);
+if v>0, z(8:9) = [within,trajectory]/v; end
+end
+
+function T = summarizeWindows(W,codes)
+rows = nan(6,17);
+for g = 0:5
+    a = W(g==0 | W(:,1)==g,:);
+    e = a(isfinite(a(:,2)),2);
+    q = nan(1,5);
+    if ~isempty(e), q = [min(e),reshape(prctile(e,[25 50 75]),1,3),max(e)]; end
+    worst = NaN;
+    if any(isfinite(a(:,7))), worst = max(a(:,7),[],'omitnan'); end
+    rows(g+1,:) = [size(a,1),numel(e),nnz(isfinite(a(:,3))),q, ...
+        median(a(:,4),'omitnan'),sum(a(:,5)),sum(a(:,8:10),1,'omitnan'), ...
+        mean(a(:,6),'omitnan'),worst,mean(e),median(a(:,3),1,'omitnan')];
+end
+T = [table(["All",codes]','VariableNames',{'ROI'}),array2table(rows, ...
+    'VariableNames',{'NChannelWindows','NValidCounts','NObservedDelta','MinEvents', ...
+    'Q1Events','MedianEvents','Q3Events','MaxEvents','MedianFitR2','NFiniteIAAFT', ...
+    'NWithinTolerance','NFixedAboveTolerance','NAtLimitAboveTolerance', ...
+    'MeanSpectrumError','MaxSpectrumError','MeanEvents','MedianObservedDelta'})];
+end
+
+function T = summarizeSeries(S,codes)
+T = table();
+for level = ["Channel","ROI"]
+    rows = nan(6,8);
+    for g = 0:5
+        idx = S.Level==level;
+        if g>0, idx = idx & S.ROI==codes(g); end
+        a = S(idx,:);
+        paired = a.NMatched>=2;
+        metrics = a{paired,{'ObservedSDMatched','WithinWindowIAAFTSD', ...
+            'TrajectoryIAAFTSD','WithinVarianceRatio','TrajectoryVarianceRatio'}};
+        medians = nan(1,5);
+        if any(paired), medians = median(metrics,1,'omitnan'); end
+        rows(g+1,:) = [height(a),nnz(paired),nnz(isfinite(a.WithinVarianceRatio)),medians];
+    end
+    part = [table(repmat(level,6,1),["All",codes]','VariableNames',{'Level','ROI'}), ...
+        array2table(rows,'VariableNames',{'NSeries','NMatchedSeries','NVarianceRatios', ...
+        'MedianObservedSD','MedianWithinWindowIAAFTSD','MedianTrajectoryIAAFTSD', ...
+        'MedianWithinVarianceRatio','MedianTrajectoryVarianceRatio'})];
+    T = [T;part]; %#ok<AGROW>
+end
+end
+
+function T = lagGrid(grids,P)
+% Mirror the one-based candidate indices in MDEAcorrected before finite filtering.
+T = table();
+for i = 1:size(grids,1)
+    n = grids(i,1);
+    fs = grids(i,2);
+    lag = floor(1.2.^(1:(floor(log(n)/log(1.2))-5)))';
+    lag = lag(lag>=1 & lag<n);
+    L = numel(lag);
+    idx = (1:L)';
+    first = max(1,round(P.ST*L));
+    last = min(L,round(P.EN*L));
+    if first>=last
+        first = max(1,floor(P.ST*L)+1);
+        last = min(L,ceil(P.EN*L));
+    end
+    part = table(repmat(n,L,1),repmat(fs,L,1),idx,lag,lag/fs,idx>=first & idx<=last, ...
+        'VariableNames',{'WindowSamples','FsHz','Index','LagSamples','LagSeconds','CandidateFit'});
+    T = [T;part]; %#ok<AGROW>
+end
+end
+
+function writeNotes(out,P,saved,expected)
+f = fopen(fullfile(out,'METHODS.txt'),'w');
+assert(f>=0,'Could not open window diagnostic notes.');
+closer = onCleanup(@()fclose(f)); %#ok<NASGU>
+fprintf(f,'Primary MDEA window diagnostics\n\n');
+fprintf(f,'%d of %d recording entries supplied usable diagnostic tables.\n',saved,expected);
+fprintf(f,'The primary geometry used %.4g s windows with %.4g%% overlap. Stripe width was %.4g, Rule %d.\n', ...
+    P.WindowSeconds,100*P.Overlap,P.StripeWidth,P.Rule);
+fprintf(f,['CHANNEL_WINDOWS contains one row per window and channel in a retained scalp ROI. ', ...
+    'Each change in stripe index counts once, including jumps across multiple stripes. ', ...
+    'The initial diffusion marker is excluded. Invalid inputs have missing counts. ', ...
+    'WINDOW_SUMMARY pools channel-windows and includes Rest when available.\n\n']);
+fprintf(f,['ST = %.4g and EN = %.4g index the lag vector of length L. MDEAcorrected uses ', ...
+    'one-based entries round(ST*L) through round(EN*L), inclusive, within array bounds. ', ...
+    'LAG_GRID lists all entries including repeats from flooring powers of 1.2. ', ...
+    'Only finite entropy values at candidate lags enter the fit against log10(lag).\n\n'],P.ST,P.EN);
+if P.IAAFTReplicates==0
+    fprintf(f,'IAAFT was disabled. No surrogate spread estimates are available.\n');
+    return
+end
+fprintf(f,['Each channel-window with finite observed delta has %d independent IAAFT starts. ', ...
+    'The base seed is %u. StreamSeed identifies the stream for successive windows of a channel. ', ...
+    'Each iteration imposes the Fourier magnitudes then restores the exact observed sample distribution ', ...
+    'by rank. Iteration stops at relative magnitude error <= 0.01, a fixed point, or %d iterations. ', ...
+    'The error is the Euclidean norm of the Fourier magnitude mismatch divided by the original ', ...
+    'magnitude norm, with DC excluded. Results include above-tolerance runs and report their counts. ', ...
+    'Compare the errors and convergence counts before interpreting the spread.\n\n'], ...
+    P.IAAFTReplicates,P.IAAFTSeed,P.IAAFTMaxIterations);
+fprintf(f,['SERIES_SPREAD compares temporal variability within a recording at channel and ROI levels. ', ...
+    'Each ROI replicate averages the same channels as the observed ROI at that time. ', ...
+    'Matched windows require the observation and every replicate to be finite. ', ...
+    'WithinWindowIAAFTSD is the square root of the mean across windows of the sample variance over ', ...
+    'replicates. TrajectoryIAAFTSD is the square root of the mean over replicates of the sample ', ...
+    'variance across windows. The latter includes window-to-window shifts in the spectrum and amplitudes. ', ...
+    'Each variance ratio divides the corresponding mean variance by the observed temporal variance ', ...
+    'on matched windows. Ratios are undefined for constant observed trajectories. SPREAD_SUMMARY ', ...
+    'reports medians over recording-channel or recording-ROI series with equal weight per series.\n\n']);
+fprintf(f,['These are descriptive finite-window reference distributions. Independent randomization ', ...
+    'breaks cross-channel dependence and the sample sharing of overlapping windows, so ROI values ', ...
+    'are conditional on those assumptions. The variance ratios can exceed one. They cannot identify ', ...
+    'the fraction of observed variation due solely to estimator noise. No window-level independence ', ...
+    'or evidence of nonlinear dynamics is inferred.\n']);
+end
+
+%% Figures for the main paper
+
+function music2_figures(files,results,C,Craw,Cplv,Cspec,P,OUT)
+% Figures 1-7 in Music2 order, plus numerical tables for the comparison panel.
+[montage,names,edges]=music2_regions();
+F=fullfile(OUT,'FIGURES','MAIN');
+if ~isfolder(F),mkdir(F);end
+for sub={'VECTOR_PDF','JPG_600DPI'}
+    if ~isfolder(fullfile(F,sub{1})),mkdir(fullfile(F,sub{1}));end
+end
+D=fullfile(OUT,'FULL_COHORT_ROBUSTNESS');
+V=fullfile(OUT,'UNIFIED_PUBLICATION','STATISTICAL_VALIDATION');
+g=[P.WindowSeconds P.Overlap];
+select=@(t)t(t.WindowSeconds==g(1)&t.Overlap==g(2),:);
+primary=select(C);
+rng(P.ExampleSeed,'twister');
+savePanel(music2_scalp_figure(montage,names),F,1,P.PaperDPI);
+[f,observation]=methodFigure(files,P); savePanel(f,F,2,P.PaperDPI);
+[f,example]=trajectoryFigure(results,g,names);savePanel(f,F,3,P.PaperDPI);
+save(fullfile(F,'OBSERVED_EXAMPLES.mat'),'observation','example');
+% Preserve the seeded selection and expose all values quoted for Figs. 2 and 3.
+% Report the actual measurements even if a different dataset changes the examples.
+E=table(P.ExampleSeed,string(observation.Channel),observation.StartSample, ...
+    observation.Fs,observation.Info.NumEvents,observation.Delta,observation.Info.R2, ...
+    numel(example.Time),example.CS,'VariableNames',{'Seed','Channel','StartSample', ...
+    'Fs','StripeTransitions','Delta','FitR2','TrajectoryWindows','TemporalCentralCS'});
+writetable(E,fullfile(F,'OBSERVED_EXAMPLES.csv'));
+if numel(files)==108 && P.ExampleSeed==20261220 && ...
+        ~(strcmpi(E.Channel,'CP1') && E.StripeTransitions==998 && ...
+        round(E.Delta,3)==0.502 && round(E.FitR2,3)==0.999 && round(E.TemporalCentralCS,3)==0.163)
+    warning('Music2:ExampleCheck', ...
+        'The observed examples differ from Figures 2 or 3. Check input versions and file order.');
+end
+f=music2_network_figure(primary,g,edges);
+scale=getappdata(f,'Music2NetworkScale');
+savePanel(f,F,4,P.PaperDPI);
+writetable(array2table(scale,'VariableNames',{'ColorCenter','HalfRange','MaxAbsoluteChange','NCells'}), ...
+    fullfile(F,'FIG04_SCALE.csv'));
+A=matrixOf(primary,edges,'MeanDeltaCS');
+savePanel(edgeHeatmap(A,edges),F,5,P.PaperDPI);
+[f,stats]=comparisonFigure(A,select(Craw),select(Cplv),Cspec,edges,P);
+writetable(stats,fullfile(D,'EFFECT_PATTERN_CORRESPONDENCE.csv'));
+savePanel(f,F,6,P.PaperDPI);
+T=readtable(fullfile(V,'PRIMARY_6p4s_50pct_COMPLETE_PRIMARY_RESULTS.csv'),'TextType','string');
+savePanel(music2_ci_figure(T),F,7,P.PaperDPI);
+for ext={'.jpg','.pdf'}
+    copyfile(fullfile(F,['Fig07' ext{1}]),fullfile(V,['PRIMARY_6p4s_50pct_SIX_TASK_INFERENCE' ext{1}]));
+end
+fid=fopen(fullfile(F,'FIGURE_NOTES.txt'),'w');
+fprintf(fid,'%s\n', ...
+    '1. Schematic scalp positions. Colored electrodes show nominal ROI membership.', ...
+    '2. Observed window with genuine stripe transitions and the fitted subset of the lag grid.', ...
+    '3. Temporal and Central ROI trajectories at window centers. The association uses paired finite windows.', ...
+    '4. Numbers show mean signed CS(task) minus CS(Rest). Blue and orange are below and above the mean over finite edge-task cells. Width increases with absolute change. A dotted edge with NA indicates missing data.', ...
+    '5. Heatmap of the same signed changes. Each edge uses paired musicians with both estimates available.', ...
+    '6. Each bar is a descriptive Spearman correlation of mean task-minus-Rest changes over the same finite edge-task cells, up to 60. Cell means use available paired musicians for each metric. Cells are dependent. See EFFECT_PATTERN_CORRESPONDENCE.csv for counts and the three 8-30 Hz spectral controls.', ...
+    '7. Every musician contributes one mean of the available paired edges. Pointwise 95% BCa intervals use 5,000 resamples. The six two-sided sign-flip p values use Holm correction. See CIMethod for any fallback.', ...
+    '8. Matched feature comparisons and partial Spearman CS controlling for alpha and beta power in both regions. Blue bars show unadjusted changes and orange bars show adjusted changes. See FULL_COHORT_ROBUSTNESS/SLOW_COMPARATORS.');
+fclose(fid);
+end
+
+function savePanel(f,F,k,dpi)
+cleanup=onCleanup(@()close(f)); %#ok<NASGU>
+drawnow
+base=sprintf('Fig%02d',k);
+exportgraphics(f,fullfile(F,'MAIN_FIGURES.pdf'),'ContentType','vector','Append',k>1);
+exportgraphics(f,fullfile(F,[base '.pdf']),'ContentType','vector');
+exportgraphics(f,fullfile(F,[base '.jpg']),'Resolution',dpi);
+copyfile(fullfile(F,[base '.pdf']),fullfile(F,'VECTOR_PDF',[base '.pdf']));
+copyfile(fullfile(F,[base '.jpg']),fullfile(F,'JPG_600DPI',[base '.jpg']));
+end
+
+function [f,observed]=methodFigure(files,P)
+[montage,~]=music2_regions();
+for k=randperm(numel(files))
+    [x,fs,~,loc]=read_set_file(fullfile(files(k).folder,files(k).name));
+    labs=string({loc.labels});
+    ch=find(ismember(upper(labs),upper(string([montage{:}]))));
+    nw=round(P.WindowSeconds*fs);step=round(nw*(1-P.Overlap));
+    starts=1:step:size(x,2)-nw+1;
+    for j=randperm(numel(ch))
+        if isempty(starts),continue;end
+        start=starts(randi(numel(starts)));
+        w=double(x(ch(j),start:start+nw-1));
+        if any(~isfinite(w))||std(w)==0,continue;end
+        [d,q]=MDEAcorrected(w,P.StripeWidth,P.Rule,P.ST,P.EN,0);
+        if ~isfinite(d),continue;end
+        observed=struct('File',string(files(k).name),'Channel',labs(ch(j)),'StartSample',start, ...
+            'Fs',fs,'Delta',d,'Info',q);
+        f=figure('Visible','off','Color','w','Position',[60 60 1260 550]);
+        t=tiledlayout(f,1,2,'TileSpacing','loose','Padding','loose');
+        ax=nexttile(t);hold(ax,'on');
+        time=(0:nw-1)/fs;
+        for a=P.StripeWidth:P.StripeWidth:1
+            yline(ax,a,':','Color',[.54 .56 .59],'LineWidth',1);
+        end
+        plot(ax,time,q.NormalizedData,'Color',[.08 .30 .47],'LineWidth',1);
+        plot(ax,time(q.StartEvent),-.04*ones(size(q.StartEvent)),'|','Color',[.80 .28 .08]);
+        xlim(ax,[0 time(end)]);ylim(ax,[-.09 1.05]);xlabel(ax,'Time within window (s)');
+        ylabel(ax,'Normalized EEG amplitude');
+        title(ax,sprintf('%s    |    %d stripe transitions',char(labs(ch(j))),q.NumEvents));
+        ax=nexttile(t);hold(ax,'on');use=q.FitMask;
+        plot(ax,q.LogLag,q.Entropy,'o','Color',[.25 .37 .45],'MarkerSize',6);
+        plot(ax,q.LogLag(use),q.Entropy(use),'o','MarkerFaceColor',[.08 .30 .47],'Color',[.08 .30 .47]);
+        plot(ax,q.LogLag(use),polyval(q.FitLine,q.LogLag(use)),'-','Color',[.80 .28 .08],'LineWidth',2);
+        xlabel(ax,'log_{10}(lag in samples)');ylabel(ax,'Diffusion entropy (base 10)');
+        title(ax,sprintf('\\delta = %.3f    |    R^2 = %.3f',d,q.R2));
+        legend(ax,{'Entropy','Fitted points','Linear fit'},'Location','northwest');
+        set(findall(f,'Type','axes'),'FontName','Arial','FontSize',14,'Box','off');
+        return
+    end
+end
+error('No valid observed MDEA example available.');
+end
+
+function [f,example]=trajectoryFigure(results,g,names)
+for k=randperm(numel(results))
+    for j=1:numel(results{k})
+        a=results{k}{j};
+        if isempty(a)||a.WindowSeconds~=g(1)||a.Overlap~=g(2)||~isfinite(a.CS(2)),continue;end
+        t=((a.WindowSamples-1)/2+(0:a.NWindows-1)'*a.StepSamples)/a.Fs;
+        example=struct('File',a.File,'Time',t,'Temporal',a.Delta(:,1),'Central',a.Delta(:,3),'CS',a.CS(2));
+        f=figure('Visible','off','Color','w','Position',[90 90 1190 580]);
+        ax=axes(f);plot(ax,t,a.Delta(:,[1 3]),'LineWidth',1.8);
+        xlim(ax,[t(1) t(end)]);box(ax,'off');grid(ax,'on');
+        set(ax,'FontName','Arial','FontSize',14,'LineWidth',1);
+        xlabel(ax,'Window center (s)');ylabel(ax,'Scaling exponent  \delta(t)');
+        legend(ax,names([1 3]),'Location','northoutside','Orientation','horizontal');
+        title(ax,sprintf('T-C    |    Spearman CS = %.3f',a.CS(2)));
+        return
+    end
+end
+error('No valid Temporal-Central example at the primary geometry.');
+end
+
+function A=matrixOf(t,edges,col)
+A=nan(10,6);
+if isempty(t),return;end
+[ok,i]=ismember(string(t.Edge),string(edges));
+idx=sub2ind([10 6],i,t.Task);
+assert(all(ok)&&numel(idx)==numel(unique(idx)),'Check edge and condition labels.');
+A(idx)=t.(col);
+end
+
+function f=edgeHeatmap(A,edges)
+f=figure('Visible','off','Color','w','Position',[60 60 1280 850]);
+ax=axes(f,'Position',[.13 .20 .715 .70]);
+limit=max(.30,max(abs(A(:)),[],'omitnan'));
+heat(ax,A,edges,limit,16);
+xticklabels(ax,{'Coordination','Call-and-response','Familiar','Unfamiliar','Improvisation','Listening'});
+xtickangle(ax,22);ylabel(ax,'ROI pair');title(ax,'Mean signed CS change from Rest');
+cb=colorbar(ax,'Position',[.88 .20 .018 .70]);cb.Label.String='Mean \DeltaCS';
+for e=1:10
+    for t=1:6
+        v=A(e,t);s='NA';color=[.08 .12 .18];
+        if isfinite(v)
+            s=sprintf('%+.3f',v);
+            if abs(v)>.64*limit,color=[1 1 1];end
+        end
+        text(ax,t,e,s,'FontName','Arial','FontSize',15,'Color',color,'FontWeight','bold', ...
+            'HorizontalAlignment','center','VerticalAlignment','middle');
+    end
+end
+end
+
+function heat(ax,A,edges,lim,fs)
+im=imagesc(ax,A,[-lim lim]);im.AlphaData=double(isfinite(A));
+colormap(ax,interp1([0 .5 1],[.05 .25 .48;.985 .98 .96;.62 .19 .06],linspace(0,1,257)));
+set(ax,'FontName','Arial','FontSize',fs,'TickLabelInterpreter','none','TickLength',[0 0], ...
+    'XTick',1:6,'XTickLabel',{'Coord','C&R','Fam','Unfam','Imp','Listen'}, ...
+    'YTick',1:10,'YTickLabel',edges,'Color',[.79 .80 .82]);
+xtickangle(ax,28);
+end
+
+function [f,T]=comparisonFigure(A,raw,plv,spec,edges,P)
+names=["Raw |r|";"Theta PLV";"Alpha PLV";"Beta PLV";"Coherence 8-30 Hz"; ...
+    "Absolute imaginary coherency 8-30 Hz";"Debiased squared wPLI 8-30 Hz"];
+M=nan(10,6,7);M(:,:,1)=matrixOf(raw,edges,'MeanDeltaAbsRawEEG');
+metrics=["Coherence830","ImagCoherence830","DebiasedWPLI830"];
+for k=1:3
+    M(:,:,1+k)=matrixOf(plv(plv.Band==string(P.PLVBandNames{k}),:),edges,'MeanDeltaPLV');
+    M(:,:,4+k)=matrixOf(spec(spec.Metric==metrics(k),:),edges,'MeanDelta');
+end
+values=nan(7,5);
+for k=1:7
+    B=M(:,:,k);use=isfinite(A)&isfinite(B);
+    values(k,1)=nnz(use);
+    if ~any(use(:)),continue;end
+    values(k,2:4)=[mean(B(use)) min(B(use)) max(B(use))];
+    if nnz(use)>=5 && std(A(use))>0 && std(B(use))>0
+        values(k,5)=corr(A(use),B(use),'Type','Spearman');
+    end
+end
+T=[table(names,'VariableNames',{'Metric'}),array2table(values,'VariableNames', ...
+    {'NMatchedCells','MeanDeltaAcrossMatchedCells','MinimumDelta','MaximumDelta','SpearmanWithDeltaCS'})];
+f=figure('Visible','off','Color','w','Position',[50 50 1660 1020]);
+t=tiledlayout(f,2,3,'TileSpacing','loose','Padding','loose');
+B=cat(3,A,M(:,:,1:4));limit=max(.30,max(abs(B(:)),[],'omitnan'));
+head=["Signed CS";names(1:4)];
+for k=1:5
+    ax=nexttile(t);heat(ax,B(:,:,k),edges,limit,13);
+    title(ax,head(k),'Interpreter','none');colorbar(ax);
+end
+ax=nexttile(t);hold(ax,'on');
+bar(ax,1:4,values(1:4,5),'FaceColor',[.16 .39 .56],'EdgeColor','none');
+yline(ax,0,'k:');ylim(ax,[-1.12 1.12]);xlim(ax,[.45 4.55]);
+set(ax,'XTick',1:4,'XTickLabel',{'Raw |r|','Theta','Alpha','Beta'},'FontName','Arial','FontSize',13);
+ylabel(ax,'Spearman \rho with \DeltaCS');
+title(ax,{'Effect-pattern correspondence','Matched edge-task cells per bar'});
+for k=1:4
+    h=values(k,5);q=1;if h<0,q=-1;end
+    if ~isfinite(h),h=0;end
+    text(ax,k,h+q*.08,sprintf('n=%d',values(k,1)),'HorizontalAlignment','center','FontSize',11);
+end
+title(t,'Task minus Rest    |    6.4 s windows, 50% overlap','FontSize',17);
+end
+
+function f = music2_scalp_figure(montage,names)
+% MUSIC2_SCALP_FIGURE  Figure 1. Nominal electrode assignment, viewed from above.
+% Positions are schematic. Only electrodes assigned to the five ROIs are shown.
+% Coordinates below determine spacing only. Membership comes from the analysis
+% montage, including FC1-FC4 in Central and CP1-CP4 in Parietal.
+names = string(names(:));
+assert(isequal(names,["Temporal";"Frontal";"Central";"Parietal";"Occipital"]) ...
+    && numel(montage)==5,'Expected the five Music2 regions in T/F/C/P/O order.');
+codes = {'T','F','C','P','O'};
+
+% Left-to-right order from the participant's perspective, nose at the top.
+% Each cell contains labels, x and y for one scalp row in units of head radius.
+xf = (-4:4)*.190;
+yf = [.426 .450 .478 .495 .505 .495 .478 .450 .426];
+xt = [-.855 -.398 -.151 .151 .398 .855];
+yt = [.232 .243 .255 .255 .243 .232];
+rows = {
+    'AF7 AF3 AFz AF4 AF8',        [-.588 -.311 0 .311 .588], [.648 .714 .742 .714 .648]
+    'F7 F5 F3 F1 Fz F2 F4 F6 F8', xf, yf
+    'FT7 FC3 FC1 FC2 FC4 FT8',     xt, yt
+    'T7 C5 C3 C1 Cz C2 C4 C6 T8', (-4:4)*.225, zeros(1,9)
+    'TP7 CP3 CP1 CP2 CP4 TP8',     xt, -yt
+    'P7 P5 P3 P1 Pz P2 P4 P6 P8', xf, -yf
+    'PO7 PO3 PO4 PO8',             [-.588 -.334 .334 .588], [-.648 -.688 -.688 -.648]
+    'O1 Oz O2',                    [-.226 0 .226], [-.862 -.892 -.862]
+    };
+labels = strings(0,1);
+xy = zeros(0,2);
+for j = 1:size(rows,1)
+    newLabels = split(string(rows{j,1}));
+    labels = [labels; newLabels(:)]; %#ok<AGROW>
+    xy = [xy; rows{j,2}(:),rows{j,3}(:)]; %#ok<AGROW>
+end
+owner = zeros(size(labels));
+n = zeros(1,5);
+for g = 1:5
+    members = string(montage{g}(:));
+    [present,idx] = ismember(upper(members),upper(labels));
+    assert(all(present) && numel(unique(idx))==numel(idx), ...
+        'Missing or repeated electrode in the %s montage.',char(names(g)));
+    assert(all(owner(idx)==0),'An electrode belongs to multiple ROIs.');
+    owner(idx) = g;
+    n(g) = numel(idx);
+end
+assert(all(owner>0) && isequal(n,[6 14 11 13 7]),'Inconsistent Music2 electrode counts.');
+radius = .084;
+dist = hypot(xy(:,1)-xy(:,1)',xy(:,2)-xy(:,2)');
+assert(min(dist(triu(true(size(dist)),1)))>2*radius && ...
+    all(hypot(xy(:,1),xy(:,2))+radius<1),'Check electrode spacing.');
+
+% Scale both typography and geometry in points for consistent vector output.
+ppu = 300;
+xl = [-1.15 1.15]; yl = [-1.62 1.24];
+f = figure('Visible','off','Color','w','Units','points','MenuBar','none', ...
+    'ToolBar','none','Position',[20 20 ppu*diff(xl) ppu*diff(yl)], ...
+    'Name','Figure 1 - EEG scalp regions','NumberTitle','off','Renderer','painters');
+ax = axes('Parent',f,'Units','normalized','Position',[0 0 1 1], ...
+    'XLim',xl,'YLim',yl,'DataAspectRatio',[1 1 1],'Visible','off');
+hold(ax,'on');
+ink = [30 43 56]/255;
+outline = [77 92 108]/255;
+colors = [179 59 67; 36 102 161; 22 121 86; 171 108 9; 128 70 147]/255;
+theta = linspace(0,2*pi,129);
+% Head, nose and ears. The electrodes use individual colored disks so that
+% shaded areas do not imply measured anatomical or source boundaries.
+plot(ax,cos(theta),sin(theta),'Color',outline,'LineWidth',2.3);
+plot(ax,[-.102 0 .102],[.995 1.116 .995],'Color',outline,'LineWidth',2.3);
+t = linspace(-pi/2,pi/2,65);
+for s = [-1 1]
+    plot(ax,s*(.986+.089*cos(t)),.166*sin(t),'Color',outline,'LineWidth',2.3);
+end
+labelAt(ax,0,1.180,'Anterior',17,ink,'normal');
+labelAt(ax,0,-1.068,'Posterior',17,ink,'normal');
+labelAt(ax,-.765,1.081,'Schematic top view',16,outline,'normal');
+
+% Fit all channel names to the same type size, including the longest labels.
+h = gobjects(numel(labels),1);
+for j = 1:numel(labels)
+    x = xy(j,1); y = xy(j,2); col = colors(owner(j),:);
+    patch(ax,x+radius*cos(theta),y+radius*sin(theta),.84+.16*col, ...
+        'EdgeColor',col,'LineWidth',1.8);
+    h(j) = labelAt(ax,x,y,char(labels(j)),18,ink,'bold');
+end
+drawnow;
+ext = cell2mat(get(h,'Extent'));
+span = max(hypot(ext(:,3),ext(:,4)));
+if span>1.90*radius
+    set(h,'FontSize',18*(1.90*radius/span));
+end
+
+% Two centered rows preserve the T/F/C/P/O order and keep the key separate.
+plot(ax,[-1.055 1.055],[-1.165 -1.165],'Color',[.77 .81 .85],'LineWidth',1.2);
+xc = [-.72 0 .72 -.36 .36];
+yc = [-1.296 -1.296 -1.296 -1.495 -1.495];
+for g = 1:5
+    x = xc(g)-.218; y = yc(g);
+    patch(ax,x+.069*cos(theta),y+.069*sin(theta),colors(g,:), ...
+        'EdgeColor','none');
+    labelAt(ax,x,y,codes{g},19,[1 1 1],'bold');
+    label = sprintf('%s (%d)',char(names(g)),n(g));
+    key = labelAt(ax,x+.097,y,label,19,ink,'normal');
+    set(key,'HorizontalAlignment','left');
+end
+drawnow;
+end
+
+function h = labelAt(ax,x,y,txt,fs,col,weight)
+h = text(ax,x,y,txt,'Units','data','Interpreter','none', ...
+    'HorizontalAlignment','center','VerticalAlignment','middle', ...
+    'FontName','Arial','FontUnits','points','FontSize',fs,'FontWeight',weight, ...
+    'Color',col,'Clipping','on');
+end
+
+function f = music2_network_figure(C,g,edgeNames,task,stripes)
+%MUSIC2_NETWORK_FIGURE  Six descriptive signed CS networks at one geometry.
+% C contains edge-by-task paired means. Supply task and stripes together for
+% a supplementary comparison of stripe widths at one task and geometry.
+% The primary color center weights each finite edge-by-task mean equally.
+% Neither network-wide inference nor edgewise q values enter the drawing.
+conditions = {'Coordination','Call-and-response','Familiar','Unfamiliar', ...
+    'Improvisation','Listening'};
+names = {'T','F','C','P','O'};
+edges = string(edgeNames(:));
+assert(numel(edges)==10,'Expected ten unique edges across T, F, C, P and O.');
+pairs = zeros(10,2);
+for j = 1:10
+    parts = split(edges(j),'-');
+    [ok,idx] = ismember(parts,string(names));
+    assert(numel(idx)==2 && all(ok) && idx(1)~=idx(2), ...
+        'Unknown or invalid edge %s. Use the T/F/C/P/O codes.',char(edges(j)));
+    pairs(j,:) = idx(:)';
+end
+assert(size(unique(sort(pairs,2),'rows'),1)==10,'Duplicate undirected edge.');
+Z = C(abs(C.WindowSeconds-g(1))<1e-9 & abs(C.Overlap-g(2))<1e-12 ...
+    & ismember(C.Task,1:6),:);
+isStripe = nargin==5;
+if isStripe
+    assert(isscalar(task) && ismember(task,1:6) && ~isempty(stripes), ...
+        'Provide one task and at least one stripe width.');
+    stripes = stripes(:)';
+    keep = false(height(Z),1);
+    for s = stripes
+        keep = keep | abs(Z.StripeWidth-s)<1e-12;
+    end
+    Z = Z(keep,:);
+    nPanel = numel(stripes);
+    nCol = min(3,nPanel);
+    heading = sprintf('%s - Rest    |    %.1f s windows, %.0f%% overlap', ...
+        conditions{task},g(1),100*g(2));
+else
+    assert(nargin==3,'Specify both the task and the stripe widths, or neither.');
+    nPanel = 6;
+    nCol = 2;
+    heading = sprintf('Signed CS changes from Rest     |     %.1f s windows, %.0f%% overlap',g(1),100*g(2));
+end
+Z.Edge = string(Z.Edge);
+assert(all(ismember(Z.Edge,edges)),'Unexpected regional label in signed CS contrasts.');
+% Use all six conditions for the scale, including on the separate stripe pages.
+v = Z.MeanDeltaCS(isfinite(Z.MeanDeltaCS));
+if isempty(v)
+    center = NaN; span = 0; maxAbs = 0;
+else
+    center = mean(v);
+    span = max(abs(v-center));
+    maxAbs = max(abs(v));
+end
+% Keep all artwork in one normalized axes. Fixed positions in physical
+% units can place the top row beyond the actual MATLAB figure viewport.
+% W and H describe the reference layout, not a requested monitor size.
+nRow = ceil(nPanel/nCol);
+W = 20+371*max(2,nCol);
+H = 172+300*nRow;
+dpi = get(groot,'ScreenPixelsPerInch');
+if ~isfinite(dpi) || dpi<=0, dpi=96; end
+screen = get(groot,'ScreenSize');
+if ~strcmpi(get(groot,'Units'),'pixels') || any(screen(3:4)<200)
+    screen = [1 1 1024 768];
+end
+scale = min([dpi/72, .94*screen(3)/W, .88*screen(4)/H]);
+sz = max(1,floor([W H]*scale));
+origin = screen(1:2)+floor((screen(3:4)-sz)/2);
+f = figure('Visible','off','WindowStyle','normal','MenuBar','none', ...
+    'ToolBar','none','Units','pixels','Position',[origin sz], ...
+    'Color','w','InvertHardcopy','off','NumberTitle','off', ...
+    'PaperPositionMode','auto');
+setappdata(f,'KM_PublicationNetworkFigure',true);
+setappdata(f,'Music2NetworkScale',[center span maxAbs numel(v)]);
+ax = axes('Parent',f,'Units','normalized','Position',[.01 .01 .98 .98], ...
+    'XLim',[0 W],'YLim',[0 H],'YDir','normal','NextPlot','add', ...
+    'Visible','off','Clipping','off','SortMethod','childorder', ...
+    'Tag','Music2NetworkCanvas');
+drawnow
+% Fit point-sized typography and markers to the actual drawable area.
+viewport = getpixelposition(ax);
+s = min(viewport(3:4)./[W H])*72/dpi;
+assert(isfinite(s) && s>0,'Invalid Music2 figure viewport.');
+setappdata(f,'Music2NetworkLayout',[W H s]);
+ink = [.094 .149 .216]; muted = [.251 .329 .416];
+% Anchor all four page edges when exportgraphics crops to the content.
+patch(ax,[0 W W 0],[0 0 H H],'w','EdgeColor','none','Clipping','off', ...
+    'Tag','Music2PageBoundary');
+networkLabel(ax,W/2,H-24,heading,18*s,'Music2NetworkHeading',ink);
+markers = zeros(5*nPanel,2);
+for i = 1:nPanel
+    row = floor((i-1)/nCol);
+    col = mod(i-1,nCol);
+    x0 = W/2+(col-(nCol-1)/2)*371;
+    y0 = H-334-row*300;
+    if isStripe
+        A = Z(Z.Task==task & abs(Z.StripeWidth-stripes(i))<1e-12,:);
+        ttl = sprintf('Stripe width %.3g',stripes(i));
+    else
+        A = Z(Z.Task==i,:);
+        ttl = [conditions{i} ' ' char(8722) ' Rest'];
+    end
+    assert(numel(unique(A.Edge))==height(A),'Multiple means for one plotted edge.');
+    values = nan(10,1);
+    [have,j] = ismember(edges,A.Edge);
+    values(have) = A.MeanDeltaCS(j(have));
+    markers((i-1)*5+(1:5),:) = networkPanel(ax,x0,y0,ttl,names,pairs, ...
+        values,center,span,maxAbs,s,ink);
+end
+bars = zeros(0,4);
+if ~isempty(v)
+    if span>eps(max(1,maxAbs))
+        for z = -1:1
+            x = W/2+175*z;
+            line(ax,[x-54 x-10],[115 115],'Color',edgeColor(z), ...
+                'LineWidth',4.5*s,'Clipping','off','Tag','Music2ScaleBar');
+            bars(end+1,:)=[x-55 112 x-9 118]; %#ok<AGROW>
+            networkLabel(ax,x+21,115,sprintf('%+.3f',center+z*span), ...
+                13*s,'Music2NetworkKey',ink);
+        end
+    else
+        networkLabel(ax,W/2,115,sprintf('Mean change %+.3f',center), ...
+            13*s,'Music2NetworkKey',ink);
+    end
+    if isStripe
+        label = sprintf('Color centers on the mean across tasks, edges and widths (%+.3f). Width shows absolute change.',center);
+    else
+        label = sprintf('Color shows position relative to the mean of all %d changes (%+.3f). Width shows absolute change.',numel(v),center);
+    end
+else
+    label = 'No finite edge estimates at this geometry.';
+end
+note = networkLabel(ax,W/2,88,label,12.4*s,'Music2NetworkKey',muted);
+note.FontWeight = 'normal';
+networkLabel(ax,W/2,62,'T   Temporal        F   Frontal        C   Central        P   Parietal        O   Occipital', ...
+    13*s,'Music2NetworkKey',ink);
+detail = 'Numbers are mean signed changes. Dotted lines with NA indicate unavailable estimates.';
+shown = Z;
+if isStripe, shown = Z(Z.Task==task,:); end
+if ismember('NMatched',shown.Properties.VariableNames) && ~isempty(shown)
+    temporal = startsWith(shown.Edge,"T-") | endsWith(shown.Edge,"-T");
+    a = networkCountRange(shown.NMatched(temporal));
+    b = networkCountRange(shown.NMatched(~temporal));
+    if ~isempty(a) && ~isempty(b)
+        if isStripe
+            detail = sprintf('Paired musicians per edge across stripe widths     T edges  %s       Other edges  %s',a,b);
+        else
+            detail = sprintf('Edges involving T include %s musicians per task. All other edges include %s.',a,b);
+        end
+    end
+end
+note = networkLabel(ax,W/2,33,detail,12.3*s,'Music2NetworkKey',muted);
+note.FontWeight = 'normal';
+% Include the title, swatches, legend, and all panels in the same check.
+% Actual text extents account for any font substitution on this computer.
+labels = findall(ax,'Type','text');
+labels = labels(startsWith(string(get(labels,'Tag')),'Music2'));
+assert(nnz(strcmp(get(labels,'Tag'),'Music2EdgeLabel'))==10*nPanel, ...
+    'One or more network labels are missing.');
+for attempt = 0:6
+    drawnow
+    if networkSeparated(labels,markers,bars,W,H), return; end
+    if attempt<6
+        for k = 1:numel(labels)
+            labels(k).FontSize = .94*labels(k).FontSize;
+        end
+    end
+end
+close(f);
+error('Music2:NetworkLayout','Could not fit the network labels in the available figure viewport.');
+end
+
+function str = networkCountRange(x)
+x = x(isfinite(x));
+if isempty(x)
+    str = '';
+elseif min(x)==max(x)
+    str = sprintf('%d',min(x));
+else
+    str = sprintf('%d%s%d',min(x),char(8211),max(x));
+end
+end
+
+function xy = networkPanel(ax,x0,y0,ttl,names,pairs,values,center,span,maxAbs,s,ink)
+xy = [0 226;-140 143;-85 30;85 30;140 143]+[x0 y0];
+lab = [0 248;-161 143;-85 10;85 10;161 143]+[x0 y0];
+networkLabel(ax,x0,y0+278,ttl,16*s,'Music2PanelHeading',ink);
+for e = 1:10
+    p = xy(pairs(e,:),:);
+    d = values(e);
+    if isfinite(d)
+        color = edgeColor((d-center)/max(span,eps(max(1,maxAbs))));
+        width = 1.1+4.5*abs(d)/max(maxAbs,eps);
+        style = '-';
+    else
+        color = [.70 .72 .75]; width = 1; style = ':';
+    end
+    line(ax,p(:,1),p(:,2),'Color',color,'LineWidth',width*s, ...
+        'LineStyle',style,'Clipping','off','Tag','Music2NetworkEdge');
+end
+% Draw all lines before placing the white backing of each signed number.
+for e = 1:10
+    p = mean(xy(pairs(e,:),:),1);
+    str = 'NA';
+    if isfinite(values(e)), str = sprintf('%+.2f',values(e)); end
+    h = networkLabel(ax,p(1),p(2),str,13*s,'Music2EdgeLabel',ink);
+    set(h,'BackgroundColor','w','Margin',s);
+end
+for k = 1:5
+    line(ax,xy(k,1),xy(k,2),'LineStyle','none','Marker','o','MarkerSize',13.8*s, ...
+        'Color',ink,'MarkerFaceColor',ink,'MarkerEdgeColor','w','LineWidth',.9*s, ...
+        'Clipping','off','Tag','Music2NetworkNode');
+    networkLabel(ax,lab(k,1),lab(k,2),names{k},16*s,'Music2NodeLabel',ink);
+end
+end
+
+function ok = networkSeparated(labels,xy,bars,W,H)
+% Text objects use data units. Every bounding box therefore shares the
+% reference layout coordinates regardless of screen size or resolution.
+e = get(labels,'Extent');
+extent = vertcat(e{:});
+bounds = [extent(:,1:2)-1.5 extent(:,1:2)+extent(:,3:4)+1.5];
+bounds = [bounds;xy-8 xy+8;bars];
+ok = all(isfinite(bounds(:))) && all(bounds(:,1)>0 & bounds(:,2)>0 & ...
+    bounds(:,3)<W & bounds(:,4)<H);
+if ~ok, return; end
+for k = 1:size(bounds,1)-1
+    a = bounds(k,:); b = bounds(k+1:end,:);
+    if any(a(1)<b(:,3) & b(:,1)<a(3) & a(2)<b(:,4) & b(:,2)<a(4))
+        ok = false;
+        return
+    end
+end
+end
+
+function h = networkLabel(ax,x,y,str,fs,tag,color)
+h = text(ax,x,y,str,'Units','data','FontName','Arial','FontUnits','points', ...
+    'FontSize',fs,'FontWeight','bold','Interpreter','none','Clipping','off', ...
+    'HorizontalAlignment','center','VerticalAlignment','middle', ...
+    'Color',color,'Tag',tag);
+end
+
+function c = edgeColor(z)
+% Linear blue / slate / orange scale, centered on the unweighted cell mean.
+base = [.52 .55 .59];
+if z<0, endpoint = [.01 .27 .61]; else, endpoint = [.83 .23 .035]; end
+c = base+min(1,abs(z))*(endpoint-base);
+end
+
+function f=music2_ci_figure(T)
+% Reserve a separate annotation column. Width of the data range never
+% controls the distance between an interval and its p value.
+f=figure('Visible','off','Color','w','Position',[100 100 1220 620]);
+ax=axes(f,'Position',[.23 .17 .54 .70]);hold(ax,'on');
+info=axes(f,'Position',[.795 .17 .18 .70],'Visible','off');hold(info,'on');
+bounds=[0;T.CI_Low;T.CI_High;T.MeanDeltaCS];bounds=bounds(isfinite(bounds));
+pad=.07*max(.05,max(bounds)-min(bounds));
+xlim(ax,[min(bounds)-pad max(bounds)+pad]);
+xlim(info,[0 1]);n=height(T);
+set([ax info],'YLim',[.35 n+.65],'YDir','reverse','FontName','Arial','FontSize',15);
+xline(ax,0,':','Color',[.4 .45 .5],'LineWidth',1.5);
+for i=1:n
+    plot(ax,[T.CI_Low(i) T.CI_High(i)],[i i],'-','LineWidth',2.2,'Color',[.12 .26 .40]);
+    plot(ax,T.MeanDeltaCS(i),i,'o','MarkerSize',9,'Color',[.12 .26 .40],'MarkerFaceColor',[.12 .26 .40]);
+    s='NA';if isfinite(T.HolmFWERP(i)),s=sprintf('%.4f',T.HolmFWERP(i));end
+    text(info,.13,i,sprintf('%d',T.NPeople(i)),'HorizontalAlignment','center','FontSize',14);
+    text(info,.68,i,s,'HorizontalAlignment','center','FontSize',14);
+end
+text(info,.13,.05,'n','HorizontalAlignment','center','FontSize',15,'FontWeight','bold');
+text(info,.68,.05,'Holm p','HorizontalAlignment','center','FontSize',15,'FontWeight','bold');
+set(ax,'YTick',1:n,'YTickLabel',cellstr(string(T.TaskLabel)),'TickLabelInterpreter','none','TickDir','out','Box','off');
+xlabel(ax,'Mean signed \DeltaCS with pointwise 95% musician bootstrap intervals');
+title(ax,'Task minus Rest    |    6.4 s windows, 50% overlap','FontSize',16);
+end
+
+%% Supplementary analyses and figures
+
+function music2_stripes(files,P,OUT,progress)
+% Nine matched geometries for all three stripe widths.
+D=fullfile(OUT,'STRIPE_SIZE_SENSITIVITY');if ~isfolder(D),mkdir(D);end
+assert(abs(P.StripeSweepWindowSeconds-P.WindowSeconds)<1e-12 && ...
+    abs(P.StripeSweepOverlap-P.Overlap)<1e-12, ...
+    'Matched stripe geometry must equal the main primary geometry.');
 stripes=P.StripeSweep(:)'; assert(any(abs(stripes-P.StripeWidth)<1e-12), ...
     'Primary stripe must occur in sensitivity grid.');
 assert(all(stripes>0 & stripes<1) && numel(unique(stripes))==numel(stripes), ...
@@ -6520,7 +3714,8 @@ for k=1:numel(stripes)
         P2.SweepOverlaps=P.SweepOverlaps;P2.GeneratePaperFigures=false;
         P2.RunPLVComparison=false; % PLV is invariant to MDEA stripe width; do not recompute it in stripe-only subruns.
         % The subrun uses the exact same full-cohort estimator/statistical code.
-        music2_full_cohort_robustness(files,P2,source,'','');
+        P2.RunSpectralComparators=false;
+        music2_cohort(files,P2,source,progress);
         source=fullfile(source,'FULL_COHORT_ROBUSTNESS');
     end
     C=readtable(fullfile(source,'SIGNED_CS_MATCHED_TASK_VS_REST_BY_GEOMETRY.csv'));
@@ -6531,12 +3726,6 @@ for k=1:numel(stripes)
     % all downstream comparisons are type-safe and reproducible.
     if ismember('Edge',C.Properties.VariableNames), C.Edge=string(C.Edge); end
     if ismember('Edge',R.Properties.VariableNames), R.Edge=string(R.Edge); end
-    mask=true(height(C),1);
-    C=C(mask,:);
-    mask=true(height(Q),1);
-    Q=Q(mask,:);
-    mask=true(height(R),1);
-    R=R(mask,:);
     nConfiguredEdges=nchoosek(5,2);
     nTaskContrasts=numel(unique(C.Task));
     expectedContrasts=nConfiguredEdges*nTaskContrasts*numel(P.SweepWindowSeconds)*numel(P.SweepOverlaps);
@@ -6567,8 +3756,8 @@ for k=1:numel(stripes)
  medEvents=median(z.MeanEventsPerWindow,'omitnan');
  medEventFrac=median(z.EventFraction,'omitnan');
  medDeltaSD=median(z.DeltaSD,'omitnan');
- fracR2_090=mean(z.MeanFitR2>=.90,'omitnan');
- fracFinite_090=mean(z.FiniteFraction>=.90,'omitnan');
+ fracR2_090=mean(z.MeanFitR2(isfinite(z.MeanFitR2))>=.90);
+ fracFinite_090=mean(z.FiniteFraction(isfinite(z.FiniteFraction))>=.90);
  row=table(sw,height(z),medR2,q25R2,q75R2,meanFinite,medEvents,medEventFrac, ...
      medDeltaSD,fracR2_090,fracFinite_090, ...
      'VariableNames',{'StripeWidth','NGroupRecords','MedianFitR2','FitR2_Q25','FitR2_Q75', ...
@@ -6588,70 +3777,14 @@ else
  Diag.DeltaSDRelativeToPrimary=nan(height(Diag),1);
 end
 writetable(Diag,fullfile(D,'STRIPE_CHOICE_DIAGNOSTICS.csv'));
-% Transparent manuscript-facing justification for the central stripe.
-% IMPORTANT: this rationale deliberately excludes task p-values/significance counts.
-ip=find(abs(Diag.StripeWidth-P.StripeWidth)<1e-12,1);
-jf=fopen(fullfile(D,'PRIMARY_STRIPE_JUSTIFICATION.txt'),'w');
-if jf>=0
- fprintf(jf,'CENTRAL/PRIMARY MDEA STRIPE JUSTIFICATION\n');
- fprintf(jf,'Primary SZ = %.3g. Sensitivity range = %s.\n',P.StripeWidth,mat2str(stripes));
- fprintf(jf,['Selection principle: choose a central operating point with high MDEA fit quality, ', ...
-             'near-complete finite scaling estimates, adequate stripe-transition event density, ', ...
-             'and preserved delta(t) variability before larger stripes become progressively coarse.\n']);
- fprintf(jf,'Task p-values and counts of significant task effects are NOT selection criteria.\n');
- if ~isempty(ip)
-  fprintf(jf,'At primary SZ %.3g: median fit R2 = %.6f; mean finite fraction = %.6f; ', ...
-      P.StripeWidth,Diag.MedianFitR2(ip),Diag.MeanFiniteFraction(ip));
-  fprintf(jf,'median events/window = %.3f; median event fraction = %.6f; median delta SD = %.6f.\n', ...
-      Diag.MedianEventsPerWindow(ip),Diag.MedianEventFraction(ip),Diag.MedianDeltaSD(ip));
- end
- fprintf(jf,['Interpretation: SZ=0.18 is treated as a defensible central operating point, ', ...
-             'not as a uniquely optimized value. Robustness across SZ=0.05-0.30 must be reported.\n']);
- fclose(jf);
-end
-save(fullfile(D,'STRIPE_SWEEP.mat'),'allC','allQ','allR','Diag','P','-v7.3');
-edgeNames={'A-F','A-M','A-P','A-O','F-M','F-P','F-O','M-P','M-O','P-O'};
-M=nan(numel(edgeNames)*6,numel(stripes));Sig=false(size(M));N=nan(size(M));
-for e=1:numel(edgeNames)
- for t=1:6
-  row=(e-1)*6+t;
-  for k=1:numel(stripes)
-   z=allC(strcmp(string(allC.Edge),string(edgeNames{e})) & allC.Task==t & ...
-      abs(allC.StripeWidth-stripes(k))<1e-12,:);
-   if isempty(z),continue;end
-   M(row,k)=z.MeanDeltaCS(1);
-   Sig(row,k)=isfinite(z.QwithinEdge(1)) && z.QwithinEdge(1)<P.RobustAlpha;
-   N(row,k)=z.NMatched(1);
-  end
- end
-end
-if false % replaced by matched multi-geometry publication figure
-f=figure('Color','w','Position',[40 40 1150 1250]);
-imagesc(M,[-.30 .30]);colorbar;colormap(parula);
-set(gca,'YTick',1:(numel(edgeNames)*6),'YTickLabel',strcat(repelem(string(edgeNames(:)),6), ' / T',string(repmat((1:6)',numel(edgeNames),1))), ...
- 'XTick',1:numel(stripes),'XTickLabel',compose('%.3g',stripes));
-xlabel('Stripe width (fraction of window-normalized [0,1] range)');
-ylabel('Functional connection / task');
-title('SUPPLEMENT: Stripe-size sensitivity of matched task-minus-Rest signed CS');
-for i=1:size(M,1)
- for k=1:numel(stripes)
-  if isfinite(M(i,k))
-   if Sig(i,k), mark='S';else,mark='';end
-   text(k,i,sprintf('%+.2f%s',M(i,k),mark),'HorizontalAlignment','center', ...
-    'FontSize',8,'FontWeight','bold','BackgroundColor','w','Margin',.3);
-  end
- end
-end
-annotation(f,'textbox',[.08 .002 .84 .035],'String', ...
- 'S: within-edge BH-FDR q<0.05 across six tasks at that stripe. Same recordings and 6.4-s/75% geometry; not independent tests.', ...
- 'EdgeColor','none','HorizontalAlignment','center','FontSize',10);
-append_pdf_page_v22(f,suppPDF);close(f);
-end
-% Numerical QC for stripe choice: deliberately independent of task p-values.
-f=figure('Color','w','Position',[40 40 1600 900]);
-tl=tiledlayout(2,3,'Padding','compact','TileSpacing','compact');
 
-nexttile;
+save(fullfile(D,'STRIPE_SWEEP.mat'),'allC','allQ','allR','Diag','P','-v7.3');
+progress.beginStage('Matched stripe sensitivity',1,2);
+% Numerical QC for stripe choice: deliberately independent of task p-values.
+f=figure('Visible','off','Color','w','Position',[40 40 1600 900]);
+tl=tiledlayout(f,2,3,'Padding','compact','TileSpacing','compact');
+
+nexttile(tl);
 plot(Diag.StripeWidth,Diag.MedianFitR2,'-o','LineWidth',1.5); hold on;
 plot(Diag.StripeWidth,Diag.FitR2_Q25,'--','LineWidth',1);
 plot(Diag.StripeWidth,Diag.FitR2_Q75,'--','LineWidth',1);
@@ -6659,422 +3792,44 @@ xline(P.StripeWidth,':',sprintf('Primary %.2f',P.StripeWidth),'LabelVerticalAlig
 xlabel('Stripe width');ylabel('MDEA fit R^2');grid on;
 title('Fit quality (median and IQR)');
 
-nexttile;
+nexttile(tl);
 plot(Diag.StripeWidth,Diag.MeanFiniteFraction,'-o','LineWidth',1.5); hold on;
 xline(P.StripeWidth,':',sprintf('Primary %.2f',P.StripeWidth),'LabelVerticalAlignment','bottom');
 xlabel('Stripe width');ylabel('Finite delta fraction');ylim([0 1.02]);grid on;
 title('Estimator success rate');
 
-nexttile;
+nexttile(tl);
 plot(Diag.StripeWidth,Diag.MedianEventsPerWindow,'-o','LineWidth',1.5); hold on;
 xline(P.StripeWidth,':',sprintf('Primary %.2f',P.StripeWidth),'LabelVerticalAlignment','bottom');
 xlabel('Stripe width');ylabel('Median events / window');grid on;
 title('Stripe-transition event count');
 
-nexttile;
+nexttile(tl);
 plot(Diag.StripeWidth,Diag.MedianEventFraction,'-o','LineWidth',1.5); hold on;
 xline(P.StripeWidth,':',sprintf('Primary %.2f',P.StripeWidth),'LabelVerticalAlignment','bottom');
 xlabel('Stripe width');ylabel('Median events / sample');grid on;
 title('Event density');
 
-nexttile;
+nexttile(tl);
 plot(Diag.StripeWidth,Diag.EventsRelativeToPrimary,'-o','LineWidth',1.5); hold on;
 yline(1,':'); xline(P.StripeWidth,':',sprintf('Primary %.2f',P.StripeWidth),'LabelVerticalAlignment','bottom');
 xlabel('Stripe width');ylabel(sprintf('Events relative to SZ=%.2f',P.StripeWidth));grid on;
 title('Event retention vs primary');
 
-nexttile;
+nexttile(tl);
 plot(Diag.StripeWidth,Diag.DeltaSDRelativeToPrimary,'-o','LineWidth',1.5); hold on;
 yline(1,':'); xline(P.StripeWidth,':',sprintf('Primary %.2f',P.StripeWidth),'LabelVerticalAlignment','bottom');
 xlabel('Stripe width');ylabel(sprintf('delta SD relative to SZ=%.2f',P.StripeWidth));grid on;
 title('Scaling-trajectory variability');
 
-title(tl,['SUPPLEMENT: Stripe-choice diagnostics (NO task p-values used) | ', ...
- 'prefer a stable plateau with high fit/finite fraction and adequate event density']);
-append_pdf_page_v22(f,suppPDF);close(f);
-% Each task: one panel per tested stripe; suppressed in essential-figures mode.
-if ~P.EssentialFiguresOnly
-labels={'Coord','C&R','Fam','Unfam','Imp','Listen'};
-for t=1:6
- f=figure('Color','w','Position',[20 40 max(1750,260*numel(stripes)) 500]);
- tl=tiledlayout(1,numel(stripes),'Padding','compact','TileSpacing','compact');
- for k=1:numel(stripes)
-  ax=nexttile;
-  z=allC(abs(allC.StripeWidth-stripes(k))<1e-12,:);
-  music2_draw_one_geometry_network(ax,z,P.StripeSweepWindowSeconds, ...
-      P.StripeSweepOverlap,t,edgeNames);
-  title(ax,sprintf('stripe = %.3g',stripes(k)),'FontSize',12);
- end
- title(tl,sprintf('SUPPLEMENT: %s - Rest | stripe sensitivity at 6.4s / 75%%',labels{t}), ...
-    'FontSize',16,'FontWeight','bold');
- annotation(f,'textbox',[.08 .002 .84 .04], ...
-    'String','SOLID: within-edge FDR q<0.05; DASHED: nonsignificant; pale dotted: unavailable. Label: mean change in |CS|.', ...
-    'EdgeColor','none','HorizontalAlignment','center','FontSize',10);
- append_pdf_page_v22(f,suppPDF);close(f);
-end
-end
-fid=fopen(fullfile(D,'STRIPE_SWEEP_README.txt'),'w');
-fprintf(fid,'Supplement-only stripe sensitivity: widths %s; 6.4 s / 75%% overlap.\n',mat2str(stripes));
-fprintf(fid,'Same files, five groups, MDEAcorrected and paired task statistics. Central stripe .18 reused from main run.\n');
-fprintf(fid,'No significance-driven parameter selection. S in heatmap = BH-FDR within six tasks per edge and stripe.\n');
-fprintf(fid,'PRIMARY ANALYSIS uses stripe 0.18, selected as the central operating point from estimator diagnostics rather than task significance.\n');
-fprintf(fid,'Use STRIPE_CHOICE_DIAGNOSTICS.csv and the numerical-QC figure to diagnose stripe choice.\n');
-fprintf(fid,'Look for a stable region with high finite-delta fraction and fit R2, adequate stripe-transition event count/density, and stable delta variability.\n');
-fprintf(fid,'Stripe 0.18 is justified by estimator diagnostics (fit/finite fraction, event adequacy, and delta variability), NOT by the number of significant task effects.\n');
-fprintf(fid,'Large stripes can become too coarse after per-window min-max normalization; event loss is therefore reported relative to the primary 0.18.\n');
-fclose(fid);
-end
 
-function music2_append_omnibus_page(OM,geom,reportPDF)
-% Main Fig. 7: clear 9-geometry x labels, no footnotes inside figure.
-f=figure('Color','w','Position',[50 50 1800 1120],'Renderer','painters');
-ax=axes(f,'Position',[.10 .23 .78 .63]);
-q=nan(6,size(geom,1));n=q;
-for gi=1:size(geom,1)
- for t=1:6
-  ix=OM.WindowSeconds==geom(gi,1)&abs(OM.Overlap-geom(gi,2))<1e-12&OM.Task==t;
-  if any(ix),q(t,gi)=OM.QAcrossTasks(find(ix,1));n(t,gi)=OM.NUniqueMusicians(find(ix,1));end
- end
+title(tl,'Stripe-width diagnostics');
+exportgraphics(f,fullfile(D,'STRIPE_SENSITIVITY_DIAGNOSTICS.pdf'),'ContentType','vector');
+close(f);
+progress.update(1);
+unified_matched_stripe_figures(OUT,P);
+progress.update(2);
 end
-imagesc(ax,-log10(max(q,eps)));colormap(ax,parula);
-cb=colorbar(ax);cb.Label.String='-log_{10}(q)';cb.Label.Interpreter='tex';cb.FontSize=12;
-set(ax,'YTick',1:6,'YTickLabel',{'Coord','C&R','Fam','Unfam','Imp','Listen'}, ...
- 'XTick',1:size(geom,1),'XTickLabel',compose('%g s / %g%%',geom(:,1),100*geom(:,2)), ...
- 'XTickLabelRotation',40,'FontSize',13,'TickLabelInterpreter','none');
-xlabel(ax,'MDEA window / overlap','FontSize',16,'Interpreter','none');
-ylabel(ax,'Musical condition versus Rest','FontSize',16,'Interpreter','none');
-title(ax,'Geometry-specific ten-edge network permutation results','FontSize',18,'Interpreter','none');
-for t=1:6
- for gi=1:size(geom,1)
-  if isfinite(q(t,gi)),lab=sprintf('q=%.3f\nn=%d',q(t,gi),n(t,gi));
-  else,lab=sprintf('N/A\nn=%d',n(t,gi));end
-  text(ax,gi,t,lab,'HorizontalAlignment','center','VerticalAlignment','middle', ...
-   'FontSize',11,'FontWeight','bold','BackgroundColor','w','Margin',1,'Interpreter','none');
- end
-end
-% Geometry-specific tests are secondary; details are in the manuscript caption.
-append_pdf_page_v22(f,reportPDF);if isgraphics(f),close(f);end
-end
-
-function music2_export_mdea_method_figure(files,P,mainPDF)
-% MAIN Figure M1. Use the user's MDEAcorrected PLOT=1 so the displayed
-% entropy curve, fit interval, slope and event construction come from the
-% estimator itself rather than a reconstructed plotting routine.
-if isempty(files),return;end
-made=false;
-fileOrder=randperm(numel(files),min(numel(files),6));
-for fii=1:numel(fileOrder)
- fi=fileOrder(fii);
- try
-  [data,fs,~,loc,~]=read_set_file(fullfile(files(fi).folder,files(fi).name));
-  labels=string({loc.labels}); labels=labels(:);
-  pref={'F3','Cz','FT7','O1'};
-  cand=[];
-  for kk=1:numel(pref), hit=find(strcmpi(labels,pref{kk}),1); if ~isempty(hit),cand(end+1)=hit;end,end %#ok<AGROW>
-  if isempty(cand),continue;end
-  ch=cand(randi(numel(cand)));
-  nw=round(P.WindowSeconds*fs); if size(data,2)<nw,continue;end
-  maxStart=size(data,2)-nw+1; startSample=randi(maxStart);
-  w=double(data(ch,startSample:startSample+nw-1,1));
-  before=findall(groot,'Type','figure');
-  [d,~]=musicCorrectedMDEAwindow(w,P,1);
-  after=findall(groot,'Type','figure'); newF=after(~ismember(after,before));
-  if isempty(newF),continue;end
-  % If MDEAcorrected creates more than one explanatory figure, retain all:
-  % they are method panels generated from the same observed EEG window.
-  for jj=numel(newF):-1:1
-   f=newF(jj); set(f,'Color','w');
-   sgtitle(f,sprintf('Observed MDEA example | %s | %s | SZ=%.2f | \\delta=%.3f', ...
-       files(fi).name,labels(ch),P.StripeWidth,d),'Interpreter','none','FontWeight','bold');
-   append_pdf_page_v22(f,mainPDF); close(f);
-  end
-  made=true; break;
- catch ME
-  warning('Could not create paper MDEA example from %s: %s',files(fi).name,ME.message);
- end
-end
-if ~made,warning('No MDEA method figure was generated; inspect MDEAcorrected PLOT=1.');end
-end
-
-function music2_append_scaling_example(results,g,names,mainPDF)
-% Scaling example is randomly selected from all eligible observed pairs.
-% It is illustrative only and does not affect any inferential result.
-% MAIN Figure M2. Randomly select one valid observed A-M trajectory pair on each run.
-candidates={};
-for fi=1:numel(results)
- if isempty(results{fi}),continue;end
- for gi=1:numel(results{fi})
-  a=results{fi}{gi}; if isempty(a),continue;end
-  if abs(a.WindowSeconds-g(1))>1e-9 || abs(a.Overlap-g(2))>1e-12,continue;end
-  x=a.Delta(:,1);y=a.Delta(:,3);ok=isfinite(x)&isfinite(y);
-  if sum(ok)<8,continue;end
-  r=music2_sweep_spearman(x(ok),y(ok));
-  if isfinite(r),candidates{end+1}=struct('a',a,'x',x,'y',y,'r',r);end %#ok<AGROW>
- end
-end
-if isempty(candidates),return;end
-% Independent random draw from all valid observed scaling-pair candidates.
-candidateOrder=randperm(numel(candidates));
-best=candidates{candidateOrder(1)};
-% Use actual sample geometry for time. Each delta estimate is plotted at the
-% center of its EEG window: t_k = (windowSamples/2 + k*stepSamples)/Fs.
-% This makes the x-axis explicitly consistent with both window size and sample rate.
-if isfield(best.a,'Fs') && isfield(best.a,'StepSamples') && isfield(best.a,'WindowSamples') && ...
-        isfinite(best.a.Fs) && best.a.Fs>0
-    t=((best.a.WindowSamples/2) + (0:numel(best.x)-1)'*best.a.StepSamples)/best.a.Fs;
-else
-    % Backward-compatible fallback for cached older result structures.
-    t=(g(1)/2) + (0:numel(best.x)-1)'*best.a.StepSeconds;
-end
-f=figure('Color','w','Position',[80 80 1450 760]);ax=axes(f);hold(ax,'on');box(ax,'on');
-plot(ax,t,best.x,'LineWidth',2.4);plot(ax,t,best.y,'LineWidth',2.4);
-set(ax,'FontSize',15,'LineWidth',1.1);
-xlabel(ax,'Time (s)','FontSize',18,'FontWeight','bold');
-ylabel(ax,'MDEA scaling exponent, \delta(t)','FontSize',18,'FontWeight','bold');
-lg=legend(ax,{names{1},names{3}},'Location','best'); set(lg,'FontSize',15);
-title(ax,sprintf('Observed scaling trajectories | A-M CS = %.3f | %.1f s / %.0f%% overlap',best.r,g(1),100*g(2)), ...
-    'FontWeight','bold','FontSize',18);
-grid(ax,'on');
-% Match the plotted support to the centers of the first and last valid windows.
-if numel(t)>1, xlim(ax,[t(1) t(end)]); end
-append_pdf_page_v22(f,mainPDF); if isgraphics(f), close(f); end
-end
-
-function music2_append_rest_network(R,g,edgeNames,mainPDF)
-% MAIN Figure M3. Descriptive five-node Rest network at the manuscript geometry.
-z=R(R.Task==0 & abs(R.WindowSeconds-g(1))<1e-9 & abs(R.Overlap-g(2))<1e-12,:);
-w=nan(numel(edgeNames),1);for e=1:numel(edgeNames),q=z(z.Edge==edgeNames{e},:);w(e)=mean(q.AbsCS,'omitnan');end
-pairs=[1 2;1 3;1 4;1 5;2 3;2 4;2 5;3 4;3 5;4 5];
-th=linspace(pi/2,pi/2+2*pi,6);th(end)=[];pos=[cos(th(:)) sin(th(:))];
-f=figure('Color','w','Position',[80 80 1100 900]);ax=axes(f);hold(ax,'on');axis(ax,'equal');axis(ax,'off');
-for e=1:10
- if ~isfinite(w(e)),continue;end;i=pairs(e,1);j=pairs(e,2);lw=.5+6*min(w(e),1);
- plot(ax,pos([i j],1),pos([i j],2),'-','Color',[.18 .18 .18],'LineWidth',lw);
- mid=mean(pos([i j],:),1);text(ax,mid(1),mid(2),sprintf('%.2f',w(e)),'HorizontalAlignment','center','BackgroundColor','w','Margin',1,'FontSize',12);
-end
-scatter(ax,pos(:,1),pos(:,2),150,'filled','MarkerEdgeColor','k','LineWidth',1,'Tag','KMNetworkNode');
-lab={'A','F','M','P','O'};for i=1:5,text(ax,1.18*pos(i,1),1.18*pos(i,2),lab{i},'FontWeight','bold','FontSize',18,'HorizontalAlignment','center');end
-title(ax,'Rest: five-node Complexity Synchronization network','FontWeight','bold');xlim(ax,[-1.5 1.5]);ylim(ax,[-1.45 1.45]);
-append_pdf_page_v22(f,mainPDF); if isgraphics(f), close(f); end
-end
-
-function music2_append_primary_cs_heatmap(C,g,edgeNames,mainPDF)
-% MAIN Figure M4. Compact topology summary; stars are intentionally omitted.
-M=nan(numel(edgeNames),6);Q=nan(size(M));
-for e=1:numel(edgeNames),for t=1:6
- z=C(abs(C.WindowSeconds-g(1))<1e-9 & abs(C.Overlap-g(2))<1e-12 & C.Edge==edgeNames{e} & C.Task==t,:);
- if ~isempty(z),M(e,t)=z.MeanDeltaCS(1); if ismember('QwithinEdge',z.Properties.VariableNames),Q(e,t)=z.QwithinEdge(1);end,end
-end,end
-f=figure('Color','w','Position',[80 80 1300 900]);ax=axes(f);imagesc(ax,M,[-.30 .30]);clim(ax,[-.30 .30]);axis(ax,'tight');
-yticks(ax,1:numel(edgeNames));yticklabels(ax,edgeNames);xticks(ax,1:6);xticklabels(ax,{'Coord','C&R','Fam','Unfam','Imp','Listen'});xtickangle(ax,25);
-xlabel(ax,'Musical condition');ylabel(ax,'Five-node CS edge');title(ax,'Rest-referenced CS changes across musical conditions','FontWeight','bold');
-cb=colorbar(ax);clim(ax,[-.30 .30]);cb.Ticks=-.30:.10:.30;cb.Label.String='Mean \DeltaCS';cb.Label.Interpreter='tex';cb.Label.FontSize=15.6;
-for e=1:size(M,1),for t=1:6,if isfinite(M(e,t)),text(ax,t,e,sprintf('%.2f',M(e,t)),'HorizontalAlignment','center','FontWeight','bold','FontSize',12);end,end,end
-append_pdf_page_v22(f,mainPDF); if isgraphics(f), close(f); end
-end
-
-
-function music2_append_compact_primary_cs_networks(C,g,edgeNames,pdfFile)
-% Main Fig. 4: six Rest-referenced weighted networks. Method legend belongs
-% in the manuscript caption; no bottom annotation can obscure the panels.
-labels={'Coordination','Call-response','Familiar','Unfamiliar','Improvisation','Listening'};
-f=figure('Color','w','Position',[40 40 2400 1500],'Renderer','painters');
-tl=tiledlayout(f,2,3,'Padding','compact','TileSpacing','loose');
-for t=1:6
- ax=nexttile(tl);
- music2_draw_one_geometry_network(ax,C,g(1),g(2),t,edgeNames);
- title(ax,sprintf('%s - Rest',labels{t}),'FontSize',16,'FontWeight','bold','Interpreter','none');
-end
-title(tl,sprintf('Rest-referenced changes in weighted CS networks | %.1f s / %.0f%% overlap',g(1),100*g(2)), ...
- 'FontSize',19,'FontWeight','bold','Interpreter','none');
-setappdata(f,'KM_PublicationNetworkFigure',true);
-append_pdf_page_v22(f,pdfFile); if isgraphics(f),close(f);end
-end
-
-function music2_append_compact_geometry_robustness(C,geom,edgeNames,pdfFile)
-% SUPPLEMENT: one 3x3 page showing the complete nine-geometry CS result.
-f=figure('Color','w','Position',[40 40 1750 1200]);
-tl=tiledlayout(3,3,'Padding','compact','TileSpacing','compact');
-for gi=1:size(geom,1)
- ax=nexttile;
- M=nan(numel(edgeNames),6);
- for e=1:numel(edgeNames)
-  for t=1:6
-   z=C(abs(C.WindowSeconds-geom(gi,1))<1e-9 & abs(C.Overlap-geom(gi,2))<1e-12 & ...
-       C.Edge==edgeNames{e} & C.Task==t,:);
-   if ~isempty(z),M(e,t)=z.MeanDeltaCS(1);end
-  end
- end
- imagesc(ax,M,[-.30 .30]);axis(ax,'tight');
- yticks(ax,1:numel(edgeNames));yticklabels(ax,edgeNames);
- xticks(ax,1:6);xticklabels(ax,{'Coord','C&R','Fam','Unfam','Imp','Listen'});xtickangle(ax,45);
- title(ax,sprintf('%.1f s / %.0f%%',geom(gi,1),100*geom(gi,2)),'FontSize',12);
-end
-cb=colorbar;cb.Layout.Tile='east';cb.Label.String='Mean \DeltaCS = CS_{task} - CS_{rest}';
-title(tl,'Supplement: CS robustness across all nine window/overlap geometries', ...
- 'FontSize',18,'FontWeight','bold');
-append_pdf_page_v22(f,pdfFile); if isgraphics(f),close(f);end
-end
-
-function music2_append_compact_main_conventional(C,Craw,Cplv,g,edgeNames,P,pdfFile)
-% Main Fig. 6: use TeX rendering for all Delta/rho notation; retain common
-% signed color limits for a fair visual comparison of effect magnitudes.
-f=figure('Color','w','Position',[30 30 2400 1550],'Renderer','painters');
-tl=tiledlayout(f,2,3,'Padding','compact','TileSpacing','loose');
-ax=nexttile(tl); M=music2_metric_matrix_local(C,g,edgeNames,'MeanDeltaCS','');
-music2_plot_metric_heat_local(ax,M,edgeNames,'CS: \DeltaCS');
-ax=nexttile(tl); M=music2_metric_matrix_local(Craw,g,edgeNames,'MeanDeltaAbsRawEEG','');
-music2_plot_metric_heat_local(ax,M,edgeNames,'Raw EEG: \Delta|r|');
-for bb=1:numel(P.PLVBandNames)
- ax=nexttile(tl);
- M=music2_metric_matrix_local(Cplv,g,edgeNames,'MeanDeltaPLV',string(P.PLVBandNames{bb}));
- music2_plot_metric_heat_local(ax,M,edgeNames,sprintf('%s PLV: \\DeltaPLV',P.PLVBandNames{bb}));
-end
-ax=nexttile(tl);hold(ax,'on');box(ax,'on');grid(ax,'on');
-a=C(abs(C.WindowSeconds-g(1))<1e-9 & abs(C.Overlap-g(2))<1e-12,:);
-rhos=nan(4,1); names={'Raw','Theta PLV','Alpha PLV','Beta PLV'};
-b=Craw(abs(Craw.WindowSeconds-g(1))<1e-9 & abs(Craw.Overlap-g(2))<1e-12,:);
-rhos(1)=music2_matched_effect_rho_local(a,b,'MeanDeltaCS','MeanDeltaAbsRawEEG','');
-for bb=1:3
- b=Cplv(abs(Cplv.WindowSeconds-g(1))<1e-9 & abs(Cplv.Overlap-g(2))<1e-12 & ...
-        Cplv.Band==string(P.PLVBandNames{bb}),:);
- rhos(bb+1)=music2_matched_effect_rho_local(a,b,'MeanDeltaCS','MeanDeltaPLV','');
-end
-bar(ax,1:4,rhos);yline(ax,0,'k:');ylim(ax,[-1 1]);
-xticks(ax,1:4);xticklabels(ax,names);xtickangle(ax,20);
-ylabel(ax,'Spearman \rho with CS effect','Interpreter','tex');
-title(ax,'Effect-pattern correspondence','FontWeight','bold','Interpreter','none');
-title(tl,sprintf('CS and conventional EEG connectivity | %.1f s / %.0f%% overlap',g(1),100*g(2)), ...
- 'FontSize',19,'FontWeight','bold','Interpreter','none');
-append_pdf_page_v22(f,pdfFile); if isgraphics(f),close(f);end
-end
-
-function music2_append_compact_spectral_controls(C,Cspec,edgeNames,P,pdfFile)
-% SUPPLEMENT: one page for all additional conventional spectral controls.
-metrics={'Coherence830','ImagCoherence830','DebiasedWPLI830'};
-titles={'Coherence 8-30 Hz','|Imaginary coherence| 8-30 Hz','Debiased wPLI 8-30 Hz'};
-f=figure('Color','w','Position',[30 30 1800 1000]);
-tl=tiledlayout(2,3,'Padding','compact','TileSpacing','compact');
-for mm=1:3
- ax=nexttile;
- M=nan(numel(edgeNames),6);
- for e=1:numel(edgeNames)
-  for t=1:6
-   z=Cspec(Cspec.Edge==edgeNames{e} & Cspec.Task==t & Cspec.Metric==string(metrics{mm}),:);
-   if ~isempty(z),M(e,t)=z.MeanDelta(1);end
-  end
- end
- music2_plot_metric_heat_local(ax,M,edgeNames,titles{mm});
-end
-% Bottom row: direct correspondence with CS for each spectral control.
-aa=C(abs(C.WindowSeconds-P.SpectralWindowSeconds)<1e-9 & ...
-     abs(C.Overlap-P.SpectralWindowOverlap)<1e-12,:);
-for mm=1:3
- ax=nexttile;hold(ax,'on');box(ax,'on');grid(ax,'on');
- bb=Cspec(Cspec.Metric==string(metrics{mm}),:);
- ka=strcat(aa.Edge,'|',string(aa.Task));kb=strcat(bb.Edge,'|',string(bb.Task));
- [~,ia,ib]=intersect(ka,kb);
- x=bb.MeanDelta(ib);y=aa.MeanDeltaCS(ia);ok=isfinite(x)&isfinite(y);x=x(ok);y=y(ok);
- plot(ax,x,y,'o','MarkerSize',5);xline(ax,0,'k:');yline(ax,0,'k:');
- if numel(x)>=5,rho=music2_sweep_spearman(x,y);else,rho=NaN;end
- xlabel(ax,'Conventional task - Rest effect');ylabel(ax,'\Delta CS');
- title(ax,sprintf('%s vs CS, \\rho=%.2f',titles{mm},rho),'FontSize',11);
-end
-title(tl,sprintf(['Supplement: additional conventional connectivity controls | %.1f s / %.0f%% overlap\n' ...
- 'Same five A/F/M/P/O groups; controls are not used to tune CS'], ...
- P.SpectralWindowSeconds,100*P.SpectralWindowOverlap),'FontSize',17,'FontWeight','bold');
-append_pdf_page_v22(f,pdfFile); if isgraphics(f),close(f);end
-end
-
-function M=music2_metric_matrix_local(T,g,edgeNames,valueVar,band)
-M=nan(numel(edgeNames),6);
-if isempty(T),return;end
-for e=1:numel(edgeNames)
- for t=1:6
-  ix=abs(T.WindowSeconds-g(1))<1e-9 & abs(T.Overlap-g(2))<1e-12 & ...
-     T.Edge==edgeNames{e} & T.Task==t;
-  if strlength(string(band))>0 && ismember('Band',T.Properties.VariableNames)
-   ix=ix & T.Band==string(band);
-  end
-  z=T(ix,:);
-  if ~isempty(z) && ismember(valueVar,z.Properties.VariableNames),M(e,t)=z.(valueVar)(1);end
- end
-end
-end
-
-function music2_plot_metric_heat_local(ax,M,edgeNames,ttl)
-% Fixed color limits across CS, Pearson and PLV; visible labels, no clipping.
-commonLim=[-.30 .30];
-imagesc(ax,M,commonLim);clim(ax,commonLim);axis(ax,'tight');
-set(ax,'FontName','Arial','FontSize',14,'TickLabelInterpreter','none');
-yticks(ax,1:numel(edgeNames));yticklabels(ax,edgeNames);
-xticks(ax,1:6);xticklabels(ax,{'Coord','C&R','Fam','Unfam','Imp','Listen'});xtickangle(ax,35);
-title(ax,ttl,'FontWeight','bold','FontSize',15,'Interpreter','tex');
-cb=colorbar(ax);cb.Ticks=-.30:.15:.30;cb.FontSize=12;
-cb.Label.String='Task - Rest';cb.Label.Interpreter='none';cb.Label.FontSize=12;
-end
-
-function rho=music2_matched_effect_rho_local(a,b,varA,varB,band)
-rho=NaN;if isempty(a)||isempty(b),return;end
-if strlength(string(band))>0 && ismember('Band',b.Properties.VariableNames)
- b=b(b.Band==string(band),:);
-end
-ka=strcat(a.Edge,'|',string(a.Task));kb=strcat(b.Edge,'|',string(b.Task));
-[~,ia,ib]=intersect(ka,kb);
-if isempty(ia),return;end
-x=a.(varA)(ia);y=b.(varB)(ib);ok=isfinite(x)&isfinite(y);
-if sum(ok)>=5,rho=music2_sweep_spearman(x(ok),y(ok));end
-end
-
-function music2_write_figure_index(figDir,mainPDF)
-% Human-readable map for the deliberately compact manuscript figure pack.
-path=fullfile(figDir,'FIGURE_INDEX.txt');fid=fopen(path,'w');if fid<0,return;end
-c=onCleanup(@()fclose(fid)); %#ok<NASGU>
-fprintf(fid,'ESSENTIAL PUBLICATION FIGURE PACK\n=================================\n');
-fprintf(fid,'All figure pages are exported as 600-dpi JPG and vector PDF.\n');
-fprintf(fid,'All numerical analyses, CSVs and MAT outputs are still retained.\n\n');
-fprintf(fid,'MAIN combined PDF: %s\n',mainPDF);
-fprintf(fid,'\nSupplementary figures are generated separately by the V15 supplementary pipeline.\n\n');
-fprintf(fid,['MAIN: MDEA estimator/fit example; observed delta(t) CS example; six task-minus-Rest ', ...
- 'five-node CS networks on one page; CS edge-by-task heatmap; compact raw-correlation + ', ...
- 'theta/alpha/beta PLV comparison; nine-geometry musician-level network omnibus.\n']);
-fprintf(fid,'This main-paper script does not generate supplementary figures or stripe-size sweep outputs.\n');
-end
-
-
-function music2_apply_paper_typography(fig)
-% Standard typography for publication and pilot/MDEA figures.
-% Match the rest of the paper: ticks/legends 11 pt, axis labels 13 pt,
-% axes titles 14 pt, overall figure titles 14 pt.
-if isempty(fig) || ~isgraphics(fig), return; end
-axs=findall(fig,'Type','axes');
-for k=1:numel(axs)
-    ax=axs(k);
-    try, ax.FontSize=13.2; end
-    try, ax.XLabel.FontSize=15.6; end
-    try, ax.YLabel.FontSize=15.6; end
-    try, ax.ZLabel.FontSize=15.6; end
-    try, ax.Title.FontSize=16.8; end
-end
-lg=findall(fig,'Type','legend');
-for k=1:numel(lg)
-    try, lg(k).FontSize=13.2; end
-end
-cb=findall(fig,'Type','colorbar');
-for k=1:numel(cb)
-    try, cb(k).FontSize=12; end
-end
-% sgtitle/tiled-layout titles are text objects rather than axes titles.
-txt=findall(fig,'Type','text');
-for k=1:numel(txt)
-    try
-        if txt(k).FontSize < 11 && ~isappdata(fig,'KM_PublicationNetworkFigure')
-            txt(k).FontSize=11;
-        end
-    end
-end
-end
-
 
 function unified_matched_stripe_figures(OUT,P)
 % The same nine-geometry MDEA/CS pipeline generated all stripe results.
@@ -7086,7 +3841,10 @@ assert(all(ismember({'StripeWidth','MeanDeltaCS','WindowSeconds','Overlap','Task
 C=T(abs(T.StripeWidth-P.StripeWidth)<1e-10,:);
 assert(height(C)==height(B),'Central-stripe row count differs from primary analysis');
 keys={'WindowSeconds','Overlap','Task','Edge'};
+C.Edge=string(C.Edge);B.Edge=string(B.Edge);
 C=sortrows(C,keys);B=sortrows(B,keys);
+assert(isequal(C(:,keys),B(:,keys)) && isequal(isfinite(C.MeanDeltaCS),isfinite(B.MeanDeltaCS)), ...
+    'Central-stripe keys or missing values disagree.');
 err=max(abs(C.MeanDeltaCS-B.MeanDeltaCS),[],'omitnan');
 assert(isfinite(err)&&err<1e-10,'Primary 0.18 and supplementary 0.18 do not match! Max discrepancy: %.6g',err);
 W=unique(T.StripeWidth); W=sort(W);
@@ -7104,14 +3862,14 @@ writetable(Summary,fullfile(F,'MATCHED_STRIPE_SUMMARY.csv'));
 check=table(P.StripeWidth,height(B),height(C),err,numel(G)*numel(O), ...
  'VariableNames',{'ReferenceStripe','NPrimaryContrasts','NMatchedContrasts','MaxAbsoluteDifference','NGeometries'});
 writetable(check,fullfile(F,'PRIMARY_SUPPLEMENT_EXACT_MATCH.csv'));
-fig=figure('Visible','off','Color','w','Units','pixels','Position',[100 100 1900 1200]);
-tiledlayout(2,1,'TileSpacing','compact','Padding','compact');
-ax=nexttile;plot(ax,W,m,'-o','LineWidth',2,'MarkerSize',8);hold(ax,'on');
+fig=figure('Visible','off','Color','w','Units','pixels','Position',[100 100 2200 1250]);
+tl=tiledlayout(fig,2,1,'TileSpacing','compact','Padding','compact');
+ax=nexttile(tl);plot(ax,W,m,'-o','LineWidth',2,'MarkerSize',8);hold(ax,'on');
 xline(ax,P.StripeWidth,'--','Primary 0.18','LineWidth',1.2,'HandleVisibility','off');
 yline(ax,0,':','LineWidth',1,'HandleVisibility','off');grid(ax,'on');
 ylabel(ax,'Mean signed \DeltaCS');xlabel(ax,'Stripe width');
 title(ax,'Matched nine-geometry signed CS sensitivity (same estimand and analysis)');
-ax=nexttile;hold(ax,'on');
+ax=nexttile(tl);hold(ax,'on');
 geometryHandles=gobjects(numel(G)*numel(O),1); geometryIndex=0;
 for gi=1:numel(G)
  for oi=1:numel(O)
@@ -7127,7 +3885,7 @@ xline(ax,P.StripeWidth,'--','LineWidth',1.2,'HandleVisibility','off');
 yline(ax,0,':','HandleVisibility','off');grid(ax,'on');
 xlabel(ax,'Stripe width');ylabel(ax,'Mean signed \DeltaCS');
 title(ax,'Geometry-specific sensitivity; geometries are not independent subjects');
-legend(ax,geometryHandles(1:geometryIndex),'Location','eastoutside','FontSize',12,'AutoUpdate','off');
+legend(ax,geometryHandles(1:geometryIndex),'Location','eastoutside','FontSize',15,'AutoUpdate','off');
 set(findall(fig,'Type','axes'),'FontName','Arial','FontSize',11,'LineWidth',1);
 name=fullfile(F,'S04_MATCHED_STRIPE_CS');
 exportgraphics(fig,[name '.jpg'],'Resolution',600);
@@ -7135,32 +3893,23 @@ exportgraphics(fig,[name '.pdf'],'ContentType','vector');
 savefig(fig,[name '.fig']);close(fig);
 fid=fopen(fullfile(F,'READ_ME_FIRST.txt'),'w');
 fprintf(fid,['MATCHED STRIPE SENSITIVITY\n', ...
- 'Central stripe exactly agrees with nine-geometry sensitivity at the same 540 contrasts (verified).\n', ...
+ 'Central stripe rows were reused. The 540-row check verifies internal consistency only.\n', ...
  'Means plotted across 540 edge-task-geometry contrasts; these are NOT independent subjects or inferential confidence intervals.\n', ...
  'The original 16-window V15/V16 supplementary CS figure is replaced by this matched figure for publication.\n', ...
  'Other V15 diagnostics (MDEA, survival, renewal) remain separate.\n', ...
  'Do not claim significance/robustness from a descriptive curve alone.\n']);fclose(fid);
 end
 
-function unifiedV15Diagnostics()
-% No panel-specific interval adjustment; insufficient support is shown as unavailable.
-% S01/S03 use concise bold panel labels, matching layout conventions.
-% RUN_MUSIC_STRIPE_SUPPLEMENT_V15_FINAL.m
-% Requires MDEAcorrected.m and read_set_file.m on MATLAB path.
-% RUN_MUSIC_STRIPE_SUPPLEMENT_V15_NO_DECADE.m
-% Purpose: independent exponent-fit diagnostics; do not maximize observed CS.
-% V10: subject-cluster inference, CS separate, renewal not selection.
-% V7: longest supported diagnostic fit is NOT selected to pass R2/mu/span gates.
-% Requires read_set_file.m and MDEAcorrected.m on MATLAB path.
-% MATLAB R2021b+ recommended. No ginput; no automatically hidden failures.
-clc; rng(7);
+function music2_supplement(OUT,files,common,progress)
+% Separate estimator, survival and renewal diagnostics from the same recordings.
+rng(7,'twister');
 P=struct;
 P.Stripes=[.13:.01:.23 .25 .27]; % measured fine-resolution stripe sweep, includes .15
 P.WindowSamples=10000; P.MaxWindows=24; P.MinCSWindows=8;
 % More temporal samples in the candidate region; same windows within each width.
 P.FocusStripes=P.Stripes; P.FocusMaxWindows=P.MaxWindows; % identical temporal windows
-% A single auditory channel is allowed but flagged as reduced spatial robustness.
-P.MinAuditoryChannels=1; P.MinSensorimotorChannels=2;
+% A single temporal channel is allowed but flagged as reduced spatial robustness.
+P.MinTemporalChannels=1; P.MinCentralChannels=2;
 P.RequireMultiChannelConfirmation=true;
 P.Rule=1; P.ST=.20; P.EN=.80;
 P.MuMin=1;P.MuMax=4;P.MuR2Min=.90; % fitted span is descriptive, never an acceptance gate
@@ -7169,64 +3918,51 @@ P.MinFitPoints=8;P.MinTauCount=30;P.PsiMin=.02;P.PsiMax=.90;
 P.MinCoverage=.70;P.MinValidMuFraction=.40;
 P.MinHalfWindows=5; P.MaxHalfDifference=.35; P.MinSplitHalfCoverage=.60;
 P.MaxNeighborDeltaChange=.20; P.MaxNeighborCSChange=.20;
-P.RestTaskCode='T00'; % VERIFY T00 denotes Rest before interpreting task effects!
-P.EnableTaskRest=false; % Enable ONLY after verifying task coding from dataset metadata.
-P.UseParallel=true;
-P.NumWorkers=0;
+
 P.PreviewFiles=3; P.PreviewStripes=[.15 .18 .22];
 P.ReferenceSZ=.18; P.NBootstrap=1000; % manuscript reference; not optimized from task effects
 % V12: full EEG-channel renewal audit, subject bootstrap and calibrated controls.
 % V13: stratified representative renewal audit; avoid expensive all-channel MDEA.
-P.V12AllEEGChannels=false; P.V12PermutationN=99; P.V12ControlN=100;
+P.V12AllEEGChannels=false; P.V12PermutationN=99; P.V12ControlN=30;
 P.V13RenewalStripes=[.15 .18 .20 .27]; % sensitivity, not selection
-P.V13MaxRecordingsPerSubjectTask=1;
-P.V13MaxChannelsPerRecording=2; % one auditory + one central/sensorimotor
-P.V13MaxSamples=60000; % first continuous ~195 s at 512 Hz
+P.V13MaxChannelsPerRecording=2; % one temporal + one central
+P.V13MaxSamples=60000; % first continuous ~117 s at 512 Hz
 P.V13MaxRenewalIntervals=3000; % subsample for permutation only, preserve ordering
 P.V13RenewalSeed=20261021;
 P.V12MinIntervals=150; P.V12ControlMaxIntervals=800;
-P.V12FiveNodeCS=true; P.V12FiveNodeWindows=16; P.V12FiveNodeMaxChannelsPerGroup=2;
+P.V12FiveNodeWindows=16; P.V12FiveNodeMaxChannelsPerGroup=2;
 P.FactorialStripes=[.15 .18 .20 .22 .27]; % matched broad factorial subset
 P.FiveNodeStripes=P.FactorialStripes; % avoids 13x expensive five-node pass
 % Tail-model comparison: one representative matched window/channel per recording and stripe.
 P.ModelTailQuantile=.25; P.ModelMinTailN=30; P.ModelCompareEnabled=true;
-P.Auditory=["FT7","FT8","T7","T8","TP7","TP8"];
-P.Sensorimotor=["FC1","FC2","FC3","FC4","C1","C2","C3","C4","C5","C6","Cz"];
-P.MinGroupChannels=2; % legacy; use group-specific minima below
-P.MaxChannelsA=4;
-P.MaxChannelsM=5;
-assert(exist('read_set_file','file')==2,'Missing read_set_file.m');
-assert(exist('MDEAcorrected','file')==2,'Missing MDEAcorrected.m');
-home=getenv('USERPROFILE');if isempty(home),home=getenv('HOME');end
-preferred=fullfile(home,'Downloads','DOD SAFE-xKR6BUC6jggTkZpQ','DOD SAFE-xKR6BUC6jggTkZpQ','EEG');
-roots={preferred,fullfile(home,'Downloads'),fullfile(home,'Desktop'),pwd};files=[];
-for j=1:numel(roots)
- if ~isfolder(roots{j}),continue;end
- files=dir(fullfile(roots{j},'D*_B*_T*_ICApruned.set'));
- if isempty(files),files=dir(fullfile(roots{j},'**','D*_B*_T*_ICApruned.set'));end
- if ~isempty(files),break;end
-end
-assert(~isempty(files),'EEG .set files not found');
-[~,ii]=sort({files.name});files=files(ii); nF=numel(files);nS=numel(P.Stripes);
-outbase=fullfile(home,'Downloads');if ~isfolder(outbase),outbase=pwd;end
-OUT=fullfile(outbase,['MUSIC_STRIPE_SUPPLEMENT_V15_PATCHED_' datestr(now,'yyyymmdd_HHMMSS')]);mkdir(OUT);
-fprintf('Found %d recordings, %d stripe widths.\n',nF,nS);
-%% Visual preflight of the EXACT MDEA and mu estimators used in batch.
-% No ginput. Figures stay open while user reviews. Preflight never silently accepts.
-accepted=false;
-while ~accepted
- f=figure('Visible','on','Color','w','Name','Preflight: MDEA entropy fits',...
-  'Units','normalized','Position',[.05 .07 .88 .82]);
+
+[montage,~]=music2_regions();
+P.Temporal=string(montage{1});P.Central=string(montage{3});
+P.MaxChannelsT=4;P.MaxChannelsC=5;
+nF=numel(files);nS=numel(P.Stripes);
+P.UseParallel=common.UseParallel;
+copyfile(fullfile(fileparts(OUT),'COHORT_EXCLUSION_AUDIT.txt'),fullfile(OUT,'COHORT_EXCLUSION_AUDIT.txt'));
+visibility='off';if common.InteractivePreviews,visibility='on';end
+progress.beginStage('Estimator and survival diagnostics',8,nF);
+ f=figure('Visible',visibility,'Color','w','Name','Preflight: MDEA entropy fits',...
+  'Units','pixels','Position',[40 60 1470 950]);
  t=tiledlayout(f,P.PreviewFiles,numel(P.PreviewStripes),'TileSpacing','loose','Padding','loose');
- title(t,'MDEA scaling and approved fit regions','FontSize',17,'FontWeight','bold');
+ title(t,'MDEA scaling and fitted lag ranges','FontSize',17,'FontWeight','bold');
  xlabel(t,'Lag l (log scale)','FontSize',16,'FontWeight','bold');
  ylabel(t,'Diffusion entropy S(l)','FontSize',16,'FontWeight','bold');
- title(t,sprintf('Entropy scaling: ST %.2f EN %.2f. Verify red fitted segment.',P.ST,P.EN));
+ % Fitting fractions are documented in settings; avoid duplicate title.
  for e=1:P.PreviewFiles
   fi=max(1,min(nF,round(1+(e-1)*(nF-1)/max(1,P.PreviewFiles-1))));
   [X,~,labels]=loadEEG(fullfile(files(fi).folder,files(fi).name));
-  ch=find(ismember(lower(labels),lower(P.Auditory)),1);
-  if isempty(ch),ch=1;end
+  ch=find(ismember(lower(labels),lower(P.Temporal)),1);
+  if isempty(ch),ch=find(ismember(lower(labels),lower(P.Central)),1);end
+  if isempty(ch),ch=find(ismember(upper(labels),upper(string([montage{:}]))),1);end
+  if isempty(ch)
+      for s=1:numel(P.PreviewStripes)
+          ax=nexttile(t);text(ax,.5,.5,'No ROI electrodes','HorizontalAlignment','center');axis(ax,'off');
+      end
+      continue
+  end
   W=min(size(X,2),P.WindowSamples);a=max(1,round((size(X,2)-W)*e/(P.PreviewFiles+1)));
   for si=1:numel(P.PreviewStripes)
    ax=nexttile(t);hold(ax,'on');sz=P.PreviewStripes(si);
@@ -7246,14 +3982,14 @@ while ~accepted
      end
      if nnz(use)>=2
       % Render one continuous fitted segment across the observed fit bounds.
-      % FitMask can be noncontiguous; plotting only masked points created
+      % Only the fitted observations determine the displayed endpoints.
       pp=polyfit(xx(use),yy(use),1);
       xfit=linspace(min(xx(use)),max(xx(use)),200);
       semilogx(ax,10.^xfit,polyval(pp,xfit),'b-','LineWidth',2);
       xline(ax,min(lag(use)),'r--','LineWidth',1.2);
       xline(ax,max(lag(use)),'r--','LineWidth',1.2);
      end
-     title(ax,sprintf('SZ %.3f | \delta %.3f',sz,d),'FontSize',13,'FontWeight','bold');
+     title(ax,sprintf('SZ %.3f | \\delta %.3f',sz,d),'FontSize',15,'FontWeight','bold');
     else
      text(ax,.05,.5,'No Info.LogLag/Entropy','Units','normalized');
     end
@@ -7263,26 +3999,14 @@ while ~accepted
    grid(ax,'on');set(ax,'XScale','log','FontSize',11,'FontName','Arial');
   end
  end
- drawnow;choice=questdlg('Approve MDEA ST/EN fits?','MDEA preflight','Accept','Change','Abort','Accept');
- if strcmp(choice,'Abort')||isempty(choice),error('User cancelled MDEA preflight');end
- if strcmp(choice,'Accept')
-  accepted=true;
-  v14SavePreflight(f,OUT,'SUPP_S1_REPRESENTATIVE_MDEA_FITS');
- else
-  a=inputdlg({'ST fraction','EN fraction'},'MDEA fitting limits',[1 40],{num2str(P.ST),num2str(P.EN)});
-  if ~isempty(a),st=str2double(a{1});en=str2double(a{2});
-   if isfinite(st)&&isfinite(en)&&st>=0&&en<=1&&st<en,P.ST=st;P.EN=en;else,warndlg('Require 0<=ST<EN<=1');end
-  end
+
+ if common.InteractivePreviews
+    assert(strcmp(questdlg('Continue with the fixed Music2 MDEA settings?', ...
+        'Scaling fit','Continue','Abort','Continue'),'Continue'),'Preview cancelled.');
  end
- if isgraphics(f),close(f);end
-end
-% Mu preflight: inspect true log-log survival curves. Red dashed boundaries
-% are unlabeled; mu is annotated beside the fitted blue line.
-% Fixed [2,20] fit is used in both preview and batch; user may accept or abort.
-acceptedMu=false;
-while ~acceptedMu
- f=figure('Visible','on','Color','w','Name','Preflight: survival exponent fits',...
-  'Units','normalized','Position',[.05 .07 .88 .82]);
+ v14SavePreflight(f,OUT,'SUPP_S1_REPRESENTATIVE_MDEA_FITS');close(f);
+ f=figure('Visible',visibility,'Color','w','Name','Preflight: survival exponent fits',...
+  'Units','pixels','Position',[40 60 1470 950]);
  t=tiledlayout(f,P.PreviewFiles,numel(P.PreviewStripes),'TileSpacing','loose','Padding','loose');
  title(t,'Survival exponent fits (fixed fitting interval: 2-20 samples)','FontSize',17,'FontWeight','bold');
  xlabel(t,'Waiting time \tau (log scale)','FontSize',16,'FontWeight','bold');
@@ -7290,7 +4014,15 @@ while ~acceptedMu
  for e=1:P.PreviewFiles
   fi=max(1,min(nF,round(1+(e-1)*(nF-1)/max(1,P.PreviewFiles-1))));
   [X,~,labels]=loadEEG(fullfile(files(fi).folder,files(fi).name));
-  ch=find(ismember(lower(labels),lower(P.Auditory)),1);if isempty(ch),ch=1;end
+  ch=find(ismember(lower(labels),lower(P.Temporal)),1);
+  if isempty(ch),ch=find(ismember(lower(labels),lower(P.Central)),1);end
+  if isempty(ch),ch=find(ismember(upper(labels),upper(string([montage{:}]))),1);end
+  if isempty(ch)
+      for s=1:numel(P.PreviewStripes)
+          ax=nexttile(t);text(ax,.5,.5,'No ROI electrodes','HorizontalAlignment','center');axis(ax,'off');
+      end
+      continue
+  end
   W=min(size(X,2),P.WindowSamples);a=max(1,round((size(X,2)-W)*e/(P.PreviewFiles+1)));
   for si=1:numel(P.PreviewStripes)
    ax=nexttile(t);hold(ax,'on');sz=P.PreviewStripes(si);
@@ -7306,21 +4038,26 @@ while ~acceptedMu
      [previewMu,previewR2,previewLo,previewHi]=muPreviewFit(tau,P);
     end
     if isfinite(previewMu)
-     use=u>=previewLo&u<=previewHi&psi>0;
+     % Plot only the ACTUAL observed points used by the fit. In particular,
+     % do not extend the blue line to nominal tau=2 or 20 when observations
+     % at those endpoints are absent. Keep the red nominal boundaries fixed.
+     use=u>=P.MuTauStart & u<=P.MuTauEnd & ...
+         psi>=P.PsiMin & psi<=P.PsiMax & isfinite(u) & isfinite(psi);
      if nnz(use)>=2
       q=polyfit(log10(u(use)),log10(psi(use)),1);
-      % Continuous fitted line; no white annotation boxes obscuring data.
-      xfit=linspace(log10(P.MuTauStart),log10(P.MuTauEnd),200);
-      loglog(ax,10.^xfit,10.^polyval(q,xfit),'b-','LineWidth',2);
-      xline(ax,P.MuTauStart,'r--','LineWidth',1.1);
-      xline(ax,P.MuTauEnd,'r--','LineWidth',1.1);
+      xObserved=u(use);
+      xfit=logspace(log10(min(xObserved)),log10(max(xObserved)),200);
+      loglog(ax,xfit,10.^polyval(q,log10(xfit)),'b-','LineWidth',2);
      end
     end
+    % Always show the same two fitted-interval boundaries, including when fit fails.
+    xline(ax,P.MuTauStart,'r--','LineWidth',1.1);
+    xline(ax,P.MuTauEnd,'r--','LineWidth',1.1);
     valid=isfinite(mu)&&mu>P.MuMin&&mu<P.MuMax&&r2>=P.MuR2Min;
     if valid,status='PASS';else,status='NOT VALID';end
     if isfinite(previewMu)
-     title(ax,sprintf('SZ %.3f | \mu %.2f | R^2 %.3f | %s',sz,previewMu,previewR2,status), ...
-       'FontSize',12,'FontWeight','bold');
+     title(ax,{sprintf('SZ %.3f | \\mu %.2f',sz,previewMu), ...
+       sprintf('R^2 %.3f | %s',previewR2,status)},'FontSize',12,'FontWeight','bold');
     else
      title(ax,sprintf('SZ %.3f | fit unavailable | %s',sz,status),'FontSize',12,'FontWeight','bold');
     end
@@ -7328,48 +4065,37 @@ while ~acceptedMu
     text(ax,.05,.5,ME.message,'Units','normalized','Interpreter','none','FontSize',7);
    end
    grid(ax,'on');set(ax,'XScale','log','YScale','log','FontSize',11,'FontName','Arial');
+   % S03: identical horizontal range for all nine survival panels.
+   % Display limits do not alter the fixed [2,20] regression or its estimates.
+   xlim(ax,[1 100]);
    xlabel(ax,'');ylabel(ax,'');
   end
  end
- drawnow;
- choice=questdlg('Accept the FIXED tau [2,20] fit rule, or abort?',...
-  'Exponent preflight','Accept','Abort','Accept');
- if strcmp(choice,'Accept')
-  acceptedMu=true;
-  v14SavePreflight(f,OUT,'SUPP_S1_REPRESENTATIVE_SURVIVAL_FITS');
- else
-  if isgraphics(f),close(f);end
-  error('User cancelled exponent preflight');
+ % Common vertical scale across S03, using the observed automatic limits.
+ % No clipping or modification of the survival data or regression.
+ s03axes=findobj(f,'Type','axes');
+ s03lower=inf;
+ for ai=1:numel(s03axes)
+  yl=ylim(s03axes(ai));
+  if yl(1)>0 && isfinite(yl(1)),s03lower=min(s03lower,yl(1));end
  end
- if isgraphics(f),close(f);end
-end
+ if isfinite(s03lower) && s03lower>0
+  for ai=1:numel(s03axes),ylim(s03axes(ai),[s03lower 1.05]);end
+ end
+ drawnow;
+
+ if common.InteractivePreviews
+    assert(strcmp(questdlg('Continue with the fixed survival interval [2,20]?', ...
+        'Survival fit','Continue','Abort','Continue'),'Continue'),'Preview cancelled.');
+ end
+ v14SavePreflight(f,OUT,'SUPP_S1_REPRESENTATIVE_SURVIVAL_FITS');close(f);
 %% Freeze approved fitting settings and prevent silent mismatch.
 fitSettings=table(string(P.MuFitMode),P.MuTauStart,P.MuTauEnd,P.MuR2Min,P.MinFitPoints,P.PsiMin,P.PsiMax,...
  'VariableNames',{'Mode','TauStartSamples','TauEndSamples','R2Threshold','MinUniqueTau','PsiMin','PsiMax'});
 writetable(fitSettings,fullfile(OUT,'APPROVED_SURVIVAL_FIT_SETTINGS.csv'));
-fprintf('APPROVED survival fit: %s, tau [%g,%g], R2 >= %.3f (no span gate)\n',char(P.MuFitMode),P.MuTauStart,P.MuTauEnd,P.MuR2Min);
-%% One overall progress bar; parfor runs only after GUI preflights.
-results=cell(nF,1);h=[]; % no separate GUI progress bar for preliminary stage
-canParallel=P.UseParallel&&license('test','Distrib_Computing_Toolbox');
-if canParallel
- try
-  pool=gcp('nocreate');if isempty(pool)
-   if P.NumWorkers>0,pool=parpool('local',P.NumWorkers);else,pool=parpool('local');end
-  end
-  dq=parallel.pool.DataQueue;afterEach(dq,@(~) progressUpdate(h,nF));
-  parfor fi=1:nF
-   results{fi}=processRecording(files(fi),P);send(dq,fi);
-  end
- catch ME
-  if isgraphics(h),close(h);end
-  rethrow(ME); % Never silently rerun a potentially multi-hour analysis.
- end
-else
- for fi=1:nF
-  results{fi}=processRecording(files(fi),P);progressUpdate(h,nF);
- end
-end
-if isgraphics(h),close(h);end
+fprintf('Fixed survival fit: %s, tau [%g,%g], R2 >= %.3f (no span gate)\n',char(P.MuFitMode),P.MuTauStart,P.MuTauEnd,P.MuR2Min);
+
+results=music2_map(files,@(file,k)processRecording(file,P),fullfile(OUT,'CHECKPOINTS_ESTIMATOR'),P.UseParallel,progress);
 R=vertcat(results{:});assert(~isempty(R),'No recording results');
 writetable(R,fullfile(OUT,'RECORDING_STRIPE_RESULTS.csv'));
 %% Explicit coverage / failure accounting, including short recordings.
@@ -7383,7 +4109,7 @@ end
 S.CSCoverage=zeros(nS,1);S.MuCoverage=zeros(nS,1);S.ShortCount=zeros(nS,1);
 S.MissingChannelCount=zeros(nS,1);S.InsufficientWindowCount=zeros(nS,1);S.MDEAFailureCount=zeros(nS,1);
 S.SplitHalfCoverage=zeros(nS,1); S.SplitHalfMedianDifference=nan(nS,1);
-S.SingleAuditoryCSFraction=nan(nS,1);S.MultiAuditoryCSCoverage=nan(nS,1);S.NMultiAuditory=zeros(nS,1);
+S.SingleTemporalCSFraction=nan(nS,1);S.MultiTemporalCSCoverage=nan(nS,1);S.NMultiTemporal=zeros(nS,1);
 for si=1:nS
  z=R(abs(R.StripeWidth-P.Stripes(si))<1e-10,:);
  for j=1:numel(cols)
@@ -7396,52 +4122,15 @@ for si=1:nS
  S.CSCoverage(si)=mean(isfinite(z.CS));
  S.SplitHalfCoverage(si)=mean(z.CSHalfValid);
  S.SplitHalfMedianDifference(si)=median(z.CSHalfDifference,'omitnan');
- multi=z.NChannelsA>=2;S.NMultiAuditory(si)=nnz(multi);
- if any(multi),S.MultiAuditoryCSCoverage(si)=mean(isfinite(z.CS(multi)));end
- if any(isfinite(z.CS)),S.SingleAuditoryCSFraction(si)=mean(z.SingleAuditory(isfinite(z.CS)));end
+ multi=z.NChannelsT>=2;S.NMultiTemporal(si)=nnz(multi);
+ if any(multi),S.MultiTemporalCSCoverage(si)=mean(isfinite(z.CS(multi)));end
+ if any(isfinite(z.CS)),S.SingleTemporalCSFraction(si)=mean(z.SingleTemporal(isfinite(z.CS)));end
  S.MuCoverage(si)=mean(z.MuValidFraction>=P.MinValidMuFraction);
  S.ShortCount(si)=nnz(z.Reason=="short_recording");
  S.MissingChannelCount(si)=nnz(z.Reason=="missing_channels");
  S.InsufficientWindowCount(si)=nnz(z.Reason=="insufficient_windows");
  S.MDEAFailureCount(si)=sum(z.MDEAFailures);
 end
-%% Paired signed Task - Rest (descriptive). Rest code must be verified by user.
-TaskPairs=table();TaskSummary=table();
-if P.EnableTaskRest
- pairRows=cell(0,1);
- for si=1:nS
-  z=R(abs(R.StripeWidth-P.Stripes(si))<1e-10,:);
-  subjects=unique(z.Subject);
-  for a=1:numel(subjects)
-   zz=z(z.Subject==subjects(a),:);
-   rest=zz(zz.Task==string(P.RestTaskCode)&isfinite(zz.CS),:);
-   if isempty(rest),continue;end
-   taskCodes=unique(zz.Task(zz.Task~=string(P.RestTaskCode)));
-   for b=1:numel(taskCodes)
-    task=zz(zz.Task==taskCodes(b)&isfinite(zz.CS),:);
-    if isempty(task),continue;end
-    % Subject-level medians avoid treating blocks as independent subjects.
-    pairRows{end+1,1}=table(subjects(a),taskCodes(b),P.Stripes(si), ...
-      median(task.CS)-median(rest.CS),median(rest.CS),median(task.CS), ...
-      'VariableNames',{'Subject','Task','StripeWidth','SignedDeltaCS','RestCS','TaskCS'}); %#ok<SAGROW>
-   end
-  end
- end
- if ~isempty(pairRows),TaskPairs=vertcat(pairRows{:});end
- if ~isempty(TaskPairs)
-  tasks=unique(TaskPairs.Task);tmp=cell(nS*numel(tasks),1);kk=0;
-  for si=1:nS
-   for ti=1:numel(tasks)
-    z=TaskPairs(TaskPairs.Task==tasks(ti)&abs(TaskPairs.StripeWidth-P.Stripes(si))<1e-10,:);
-    kk=kk+1;tmp{kk}=table(P.Stripes(si),tasks(ti),height(z),median(z.SignedDeltaCS,'omitnan'),...
-      'VariableNames',{'StripeWidth','Task','NSubjects','MedianSignedDeltaCS'});
-   end
-  end
-  TaskSummary=vertcat(tmp{:});
- end
-end
-if ~isempty(TaskPairs),writetable(TaskPairs,fullfile(OUT,'PAIRED_SIGNED_TASK_MINUS_REST.csv'));end
-if ~isempty(TaskSummary),writetable(TaskSummary,fullfile(OUT,'TASK_EFFECT_SUMMARY.csv'));end
 %% Paired-width stability: compare only recordings with finite results at both widths.
 % Valid-mu fit span is reported separately; it is NOT a hard gate because
 % coarser stripe widths can mechanically create longer waiting-time support.
@@ -7470,7 +4159,7 @@ S.PassMuQuality=S.MedianMuR2PassFraction>=.40 & S.MedianMuRangePassFraction>=.40
 S.MuSpanAvailability=S.MedianMuSpanPassFraction; % descriptive, not a gate
 S.MultiChannelConfirmed=false(nS,1);
 for si=1:nS
- z=R(abs(R.StripeWidth-P.Stripes(si))<1e-10 & R.NChannelsA>=2,:);
+ z=R(abs(R.StripeWidth-P.Stripes(si))<1e-10 & R.NChannelsT>=2,:);
  if height(z)>=10
   S.MultiChannelConfirmed(si)=mean(isfinite(z.CS))>=P.MinCoverage && ...
    mean(z.CSHalfValid)>=P.MinSplitHalfCoverage;
@@ -7487,8 +4176,23 @@ S.Decision(S.Reasonable)="reasonable_candidate";
 S.Decision(S.PassCSCoverage&S.PassSplitHalf&S.PassPairedStability&S.PassMuQuality & ...
  ~S.MultiChannelConfirmed)="provisional_single_channel_support";
 writetable(S,fullfile(OUT,'STRIPE_DECISION_SUMMARY.csv'));
+% Sections S1.2 and S1.3 use recordings with an actual diagnostic window.
+% A recording without the required channels has no denominator for mu.
+widths=S(:,{'StripeWidth','NRecordings','NMeanDelta','MedianMeanDelta', ...
+    'MedianValidMuMedian','MedianMedianFitR2'});
+widths.NeighborChangePercent=100*S.PairedDeltaChange;
+widths.EligibleRecordings=zeros(nS,1);
+widths.MedianAcceptedFraction=nan(nS,1);
+for si=1:nS
+    hasWindows=abs(R.StripeWidth-S.StripeWidth(si))<1e-10 & R.NWindows>0;
+    widths.EligibleRecordings(si)=nnz(hasWindows);
+    if any(hasWindows)
+        widths.MedianAcceptedFraction(si)=median(R.MuValidFraction(hasWindows),'omitnan');
+    end
+end
+writetable(widths,fullfile(OUT,'S1_STRIPE_DIAGNOSTICS.csv'));
 % Explicit audit of channel labels/eligibility, including previously excluded files.
-channelAudit=unique(R(:,{'File','Subject','Task','NChannelsA','NChannelsM','SingleAuditory'}),'rows');
+channelAudit=unique(R(:,{'File','Subject','Task','NChannelsT','NChannelsC','SingleTemporal'}),'rows');
 writetable(channelAudit,fullfile(OUT,'CHANNEL_ELIGIBILITY_AUDIT.csv'));
 % Export candidate-focused subset for inspection without rerunning analysis.
 focusMask=ismembertol(R.StripeWidth,P.FocusStripes,1e-8);
@@ -7532,10 +4236,10 @@ title(ax,'B. Fit quality');grid(ax,'on');
 ax=nexttile(t);plot(ax,S.StripeWidth,S.MedianMedianFitDecades,'o-');hold(ax,'on');
 xlabel(ax,'Stripe width');ylabel(ax,'Median fitted decades (descriptive only)');
 title(ax,'C. Fit support');grid(ax,'on');
-title(t,'S2 | Stripe-width fitting diagnostics (CS excluded from selection)','FontSize',12);
+title(t,'Stripe-width fitting diagnostics (CS excluded from selection)','FontSize',15,'FontWeight','bold');
 for aa=findobj(F,'Type','axes')'
- xline(aa,P.ReferenceSZ,':','Color',[.25 .25 .25],'LineWidth',1.2);
- set(aa,'FontSize',10,'LineWidth',1,'Box','off');
+ xline(aa,P.ReferenceSZ,'--','Color',[.78 .10 .10],'LineWidth',2.0);
+ set(aa,'FontName','Arial','FontSize',12,'LineWidth',1,'Box','off');
 end
 exportgraphics(F,fullfile(OUT,'SUPP_STRIPE_FIT_DIAGNOSTICS.pdf'),'ContentType','vector');
 mainPdf=fullfile(OUT,'ALL_FIGURES.pdf');
@@ -7551,42 +4255,16 @@ yline(ax,P.MaxNeighborDeltaChange,'--');xlabel(ax,'Stripe width');ylabel(ax,'Med
 ax=nexttile(t);plot(ax,S.StripeWidth,S.MedianValidWindowFraction,'o-','LineWidth',1.5);
 xlabel(ax,'Stripe width');ylabel(ax,'Median fraction finite MDEA windows');ylim(ax,[0 1]);title(ax,'C. MDEA availability');grid(ax,'on');
 for aa=findobj(F,'Type','axes')'
- xline(aa,P.ReferenceSZ,':','Color',[.25 .25 .25],'LineWidth',1.2);
- set(aa,'FontSize',10,'LineWidth',1,'Box','off');
+ xline(aa,P.ReferenceSZ,'--','Color',[.78 .10 .10],'LineWidth',2.0);
+ set(aa,'FontName','Arial','FontSize',12,'LineWidth',1,'Box','off');
 end
-title(t,'S2b | Direct MDEA delta sensitivity (no survival-based selection)','FontSize',12);
+title(t,'Direct MDEA sensitivity (no survival-based selection)','FontSize',15,'FontWeight','bold');
 exportgraphics(F,fullfile(OUT,'SUPP_MDEA_DELTA_SENSITIVITY.pdf'),'ContentType','vector');
 exportgraphics(F,mainPdf,'ContentType','vector','Append',true);
 exportgraphics(F,fullfile(OUT,'SUPP_MDEA_DELTA_SENSITIVITY.jpg'),'Resolution',600);
 savefig(F,fullfile(OUT,'SUPP_MDEA_DELTA_SENSITIVITY.fig'));close(F);
-if ~isempty(TaskSummary)
- F=figure('Visible','off','Color','w','Position',[100 100 1000 600]);hold on;
- tasks=unique(TaskSummary.Task);
- for i=1:numel(tasks)
-  z=TaskSummary(TaskSummary.Task==tasks(i),:);
-  plot(z.StripeWidth,z.MedianSignedDeltaCS,'o-','DisplayName',char(tasks(i)));
- end
- yline(0,'k--');xlabel('Stripe width');ylabel('Signed \Delta CS = CS_{task}-CS_{rest}');
- title(sprintf('Paired subject-level effects; VERIFY %s is Rest',P.RestTaskCode));legend('Location','best');grid on;
- exportgraphics(F,fullfile(OUT,'SIGNED_TASK_REST_EFFECTS.pdf'),'ContentType','vector');
- exportgraphics(F,fullfile(OUT,'SIGNED_TASK_REST_EFFECTS.jpg'),'Resolution',600);
- savefig(F,fullfile(OUT,'SIGNED_TASK_REST_EFFECTS.fig'));close(F);
-end
-%% Single multipage PDF + reproducible numerical archive.
-% ALL_FIGURES.pdf already contains S2 survival QC and S2b MDEA delta diagnostics.
 
-
-if ~isempty(TaskSummary)
- F=figure('Visible','off','Color','w');ax=axes(F);hold(ax,'on');
- for i=1:numel(tasks)
-  z=TaskSummary(TaskSummary.Task==tasks(i),:);
-  plot(ax,z.StripeWidth,z.MedianSignedDeltaCS,'o-','DisplayName',char(tasks(i)));
- end
- yline(ax,0,'--');legend(ax,'Location','best');grid(ax,'on');
- title(ax,'Subject-level signed Task - Rest; confirm T00 is Rest');xlabel(ax,'Stripe width');ylabel(ax,'Signed \Delta CS');
- exportgraphics(F,mainPdf,'ContentType','vector','Append',true);close(F);
-end
-save(fullfile(OUT,'STRIPE_RESULTS.mat'),'P','R','S','ModelSummary','TaskPairs','TaskSummary','files','-v7.3');
+save(fullfile(OUT,'STRIPE_RESULTS.mat'),'P','R','S','ModelSummary','files','-v7.3');
 fid=fopen(fullfile(OUT,'README_INTERPRETATION.txt'),'w');
 fprintf(fid,'MUSIC STRIPE DECISION V8: matched widths + tail distribution model comparison\n');
 fprintf(fid,'TAIL MODEL: one matched mid-recording window and first selected channel per recording/stripe.\n');
@@ -7602,16 +4280,12 @@ fprintf(fid,'The reported coverage denominator includes ALL recordings, includin
 fprintf(fid,'CS failures recorded as short_recording, missing_channels, insufficient_windows or MDEA failure.\n');
 fprintf(fid,'Candidate classification uses prespecified descriptive gates, not a formal test or optimum.\n');
 fprintf(fid,'No stripe is declared optimal; zero candidates means evidence insufficient.\n');
-fprintf(fid,'IMPORTANT: VERIFY T00 is Rest before interpreting signed task-rest effects.\n');
-fprintf(fid,'Rest-task comparisons are matched by subject, not by exact time/block.\n');
-fprintf(fid,'Task contrasts are descriptive and do not include multiplicity-corrected inference.\n');
-fprintf(fid,'This is an Auditory-Sensorimotor diagnostic, not the complete five-node network.\n');
-fprintf(fid,'Single Auditory channel allowed as proxy; flagged and separated from multi-channel confirmation.\n');
+fprintf(fid,'This is a Temporal-Central diagnostic, not the complete five-node network.\n');
+fprintf(fid,'Single Temporal channel allowed as proxy; flagged and separated from multi-channel confirmation.\n');
 fprintf(fid,'ALL candidate widths use the same 24 temporal windows per recording.\n');
-fprintf(fid,'Split-half CS is computed on independent early and late sets of sampled windows.\n');
+fprintf(fid,'Split-half CS is computed on early and late sets of sampled windows.\n');
 fprintf(fid,'Mu span availability is descriptive and NOT a selection gate.\n');
 fprintf(fid,'Neighbor differences use matched recordings.\n');
-fprintf(fid,'Task-minus-rest disabled until T00 mapping is verified from dataset metadata.\n');
 fprintf(fid,'No renewal result or observed CS magnitude is used to choose stripe width.\n');
 fprintf(fid,'The preflight MDEA plot requires Info.LogLag and Info.Entropy for visual checking.\n');
 fclose(fid);
@@ -7649,14 +4323,10 @@ Q.RunRenewalControls=true;
 if Q.Enable
  fprintf('V9 factorial sweep: %d files x %d durations x %d overlaps x %d stripes.\n', ...
    nF,numel(Q.WindowSeconds),numel(Q.OverlapFractions),numel(Q.Stripes));
- sweepCell=cell(nF,1);
- h2=waitbar(0,'Factorial sweep and renewal checks...','Name','Overall supplementary analysis');
- % Use serial loop here for reliable waitbar updates and bounded memory;
- for fi=1:nF
-  sweepCell{fi}=v9RecordingSweep(files(fi),P,Q,fi);
-  if isgraphics(h2),waitbar(fi/nF,h2,sprintf('V9 sweep: %d / %d',fi,nF));end
- end
- if isgraphics(h2),close(h2);end
+
+ progress.beginStage('Duration, overlap and stripe diagnostics',14,nF);
+ sweepCell=music2_map(files,@(file,k)v9RecordingSweep(file,P,Q,k), ...
+    fullfile(OUT,'CHECKPOINTS_FACTORIAL'),P.UseParallel,progress);
  V9=vertcat(sweepCell{:});
  writetable(V9,fullfile(OUT,'V9_FACTORIAL_RECORDING_RESULTS.csv'));
  V9Summary=v9Summarize(V9,Q);
@@ -7674,13 +4344,13 @@ if Q.Enable
    g=V9Summary.WindowSeconds==Q.WindowSeconds(wi)&abs(V9Summary.Overlap-Q.OverlapFractions(oi))<1e-8;
    plot(ax,V9Summary.Stripe(g),V9Summary.MedianCS(g),'-o','DisplayName',sprintf('%.1f s',Q.WindowSeconds(wi)));
   end
-  title(ax,sprintf('CS | %.0f%% overlap',100*Q.OverlapFractions(oi)));
+  title(ax,sprintf('T-C correlation | %.0f%% overlap',100*Q.OverlapFractions(oi)));
   xline(ax,P.ReferenceSZ,':','Color',[.35 .35 .35]);
   xlabel(ax,'Stripe width');ylabel(ax,'Median CS');grid(ax,'on');legend(ax,'Location','best');
  end
  ax=nexttile(t9);plot(ax,S.StripeWidth,S.SplitHalfMedianDifference,'o-');
  xlabel(ax,'Stripe width');ylabel(ax,'Median split-half |\Delta CS|');
- title(ax,'Temporal CS stability (descriptive)');grid(ax,'on');
+ title(ax,'T-C stability across recording halves');grid(ax,'on');
  xline(ax,P.ReferenceSZ,':','Color',[.35 .35 .35]);
  exportgraphics(f9,fullfile(OUT,'SUPP_CS_PARAMETER_SENSITIVITY.jpg'),'Resolution',600);
  exportgraphics(f9,fullfile(OUT,'SUPP_CS_PARAMETER_SENSITIVITY.pdf'),'ContentType','vector');
@@ -7708,7 +4378,7 @@ if Q.Enable
  end
  xlabel(ax,'Stripe width');ylabel(ax,'Residual-life aging distance');
  title(ax,'C. Aging vs memorylessness (not a renewal test)');grid(ax,'on');
- title(tR,'SUPPLEMENT: Renewal diagnostics — NOT used for stripe selection');
+ title(tR,'Interval dependence and aging');
  exportgraphics(fR,fullfile(OUT,'SUPP_RENEWAL_SEPARATE.jpg'),'Resolution',600);
  exportgraphics(fR,fullfile(OUT,'SUPP_RENEWAL_SEPARATE.pdf'),'ContentType','vector');
  exportgraphics(fR,mainPdf,'ContentType','vector','Append',true);close(fR);
@@ -7719,10 +4389,10 @@ if Q.Enable
  fid=fopen(fullfile(OUT,'V9_METHODS_AND_LIMITATIONS.txt'),'w');
  fprintf(fid,'V10 factorial sweep: window durations in seconds [3.2,6.4,9.6], overlaps [0,.5,.75], stripes [.15,.18,.20,.22,.27].\n');
  fprintf(fid,'Per recording and condition, at most 24 windows are sampled across the full valid start grid. The full grid respects requested overlap.\n');
- fprintf(fid,'CS is correlation across windows of auditory and sensorimotor median MDEA exponents. It is NOT the full five-node manuscript network.\n');
- fprintf(fid,'Renewal diagnostic: successive waiting-time lag-one Spearman correlation vs permutation of intervals, using first recognized auditory channel in one central window.\n');
+ fprintf(fid,'CS is correlation across windows of temporal and central median MDEA exponents. It is NOT the full five-node manuscript network.\n');
+ fprintf(fid,'Renewal diagnostic: successive waiting-time lag-one Spearman correlation vs permutation of intervals, using first recognized temporal channel in one central window.\n');
  fprintf(fid,'Earlier EEG nonrenewal findings are compatible with this analysis. Renewal results are NOT a stripe-size decision criterion.\n');
- fprintf(fid,'Renewal pass = permutation p >= 0.05: failure to reject dependence, NOT proof of renewal. Multiple-testing adjustment required for inferential claims.\n');
+ fprintf(fid,'Renewal pass = permutation p >= 0.05: failure to reject interval exchangeability. Multiple-testing adjustment required for inferential claims.\n');
  fprintf(fid,'Aging surrogate sequence test compares median next interval after long vs short preceding interval, against shuffled intervals.\n');
  fprintf(fid,'Aging: conditional survival P(T>a+t | T>a) computed directly from empirical waiting times; compared to exponential memoryless prediction. Aging alone does not prove renewal.\n');
  fprintf(fid,'Bootstrap resamples subjects as clusters; all their recordings remain together.\n');
@@ -7730,9 +4400,6 @@ if Q.Enable
  fprintf(fid,'V10 is a bounded full-cohort sweep, not a full nested optimization or proof of renewal.\n');
  fclose(fid);
 end
-%% V13: V11 exhaustive auditory audit intentionally omitted.
-% V12/V13 representative renewal analysis below replaces it; no all-channel pass.
-
 %% V12: publication-oriented renewal validation (independent of stripe choice).
 % Empirical interval shuffling is the exact conditional renewal null for order
 % dependence, but it cannot test renewal aging alone: marginal residual-life
@@ -7743,64 +4410,16 @@ fprintf('\nV13: stratified representative EEG renewal validation...\n');
 V12=table(); representativeTau=[]; representativeStripe=NaN;
 % One recording per participant and task code, chosen deterministically;
 % prevents one participant or condition dominating expensive renewal tests.
-subjectKey=strings(nF,1);taskKey=strings(nF,1);
+
+progress.beginStage('Interval order and aging',6,nF);
+audits=music2_map(files,@(file,k)renewalRecording(file,k,P),fullfile(OUT,'CHECKPOINTS_RENEWAL'),P.UseParallel,progress);
 for fi=1:nF
- tk=regexp(files(fi).name,'^(D\d+)_B\d+_(T\d+)','tokens','once');
- if isempty(tk),subjectKey(fi)=string(files(fi).name);taskKey(fi)="unknown";
- else,subjectKey(fi)=string(tk{1});taskKey(fi)=string(tk{2});end
-end
-chosen=false(nF,1);
-for fi=1:nF
- prior=find(chosen & subjectKey==subjectKey(fi) & taskKey==taskKey(fi));
- if numel(prior)<P.V13MaxRecordingsPerSubjectTask,chosen(fi)=true;end
-end
-chosenIdx=find(chosen); fprintf('V13 representative recordings: %d of %d\n',numel(chosenIdx),nF);
-for ki=1:numel(chosenIdx)
- fi=chosenIdx(ki);
- try
-  [XX,~,labs]=loadEEG(fullfile(files(fi).folder,files(fi).name));
-  subject=subjectKey(fi);
-  auditory=find(ismember(upper(string(labs)),upper(P.Auditory)));
-  motor=find(ismember(upper(string(labs)),upper(P.Sensorimotor)));
-  idx=unique([auditory(1:min(1,numel(auditory)));motor(1:min(1,numel(motor)))],'stable');
-  idx=idx(1:min(P.V13MaxChannelsPerRecording,numel(idx)));
-  for ci=idx(:)'
-   x=double(XX(ci,:));x=x(1:min(numel(x),P.V13MaxSamples));
-   if any(~isfinite(x))||numel(x)<256||max(x)==min(x),continue;end
-   for si=1:numel(P.V13RenewalStripes)
-    stripe=P.V13RenewalStripes(si);
-    try
-     [~,infostr]=MDEAcorrected(x,stripe,P.Rule,P.ST,P.EN,0);
-     tau=getTau(infostr);
-     if isempty(representativeTau) && abs(stripe-P.ReferenceSZ)<1e-8 && numel(tau)>200
-      representativeTau=tau(:);representativeStripe=stripe;
-     end
-     % Use ordered, evenly spaced observations only for costly permutations;
-     % report full event count separately. Not a replacement for full-sequence tests.
-     nAll=numel(tau);
-     if nAll>P.V13MaxRenewalIntervals
-      first=floor((nAll-P.V13MaxRenewalIntervals)/2)+1;
-      tau=tau(first:first+P.V13MaxRenewalIntervals-1);
-     end
-     a=v12RenewalValidation(tau,P.V12PermutationN,P.V13RenewalSeed+fi*10000+ci*100+si,P.V12MinIntervals);
-     row=table(string(files(fi).name),subject,string(labs(ci)),stripe,...
-      a.N,a.Lag1,a.Lag2,a.P1,a.P2,a.PJoint,a.PCond,a.AgingD,a.AgingP,...
-      a.Age,a.StationarityP,a.Valid,...
-      'VariableNames',{'File','Subject','Channel','Stripe','NIntervals',...
-      'Lag1','Lag2','Lag1P','Lag2P','JointOrderP','ConditionalNextP',...
-      'RenewalAgingDeviation','RenewalAgingP','AgeThreshold','StationarityP','Valid'});
-     row.FullIntervalCount=nAll;
-     V12=[V12;row]; %#ok<AGROW>
-    catch ME
-     fprintf('V13 skip %s / %s / %.3f: %s\n',files(fi).name,char(labs(ci)),stripe,ME.message);
+    if ~isempty(audits{fi}.rows),V12=[V12;audits{fi}.rows];end %#ok<AGROW>
+    if isempty(representativeTau)&&~isempty(audits{fi}.tau)
+        representativeTau=audits{fi}.tau; representativeStripe=P.ReferenceSZ;
     end
-   end
-  end
- catch ME
-  fprintf('V13 file error %s: %s\n',files(fi).name,ME.message);
- end
- fprintf('V13 representative renewal %d/%d\n',ki,numel(chosenIdx));
 end
+assert(~isempty(V12),'No renewal intervals available for S5.');
 % Representative residual-life aging: theoretical iid renewal prediction is
 % determined by the empirical marginal waiting-time survival, not exponential.
 % A single observed marginal cannot prove independence; sequence-order tests
@@ -7840,8 +4459,31 @@ if ~isempty(V12)
   nm=col{1};V12.([nm 'Holm'])=v12Holm(V12.(nm));
  end
  writetable(V12,fullfile(OUT,'V12_ALL_CHANNEL_RENEWAL_TESTS_WITH_HOLM.csv'));
- f=figure('Visible','off','Color','w','Position',[50 50 1650 580]);
- t=tiledlayout(f,1,3,'Padding','compact','TileSpacing','compact');
+ % Section S2 reports two distinct summaries. Pool sequences for one, and
+ % give each musician equal weight after within-recording medians for the other.
+ % RenewalAgingP tests the absolute difference in conditional log medians.
+ % ConditionalNextP is an additional rank-based test and is not used here.
+ order=table(P.V13RenewalStripes(:),'VariableNames',{'StripeWidth'});
+ nw=height(order);
+ order.Permutations=repmat(P.V12PermutationN,nw,1);
+ order.MinimumPossibleP=1./(order.Permutations+1);
+ order.JointHolmFamilySize=repmat(nnz(isfinite(V12.JointOrderPHolm)),nw,1);
+ order.MedianHolmFamilySize=repmat(nnz(isfinite(V12.RenewalAgingPHolm)),nw,1);
+ vals=nan(nw,6);
+ for wi=1:nw
+     sw=order.StripeWidth(wi);
+     rows=V12(abs(V12.Stripe-sw)<1e-8,:);
+     vals(wi,:)=[height(rows),nnz(abs(S.Stripe-sw)<1e-8), ...
+         median(rows.Lag1,1,'omitnan'),median(rows.Lag2,1,'omitnan'), ...
+         nnz(rows.JointOrderPHolm<.05),nnz(rows.RenewalAgingPHolm<.05)];
+ end
+ order=[order array2table(vals,'VariableNames',{'NSequences','NMusicians', ...
+     'SequenceMedianLag1','SequenceMedianLag2','JointHolmRejections','MedianHolmRejections'})];
+ [hasWidth,refIndex]=ismembertol(order.StripeWidth,P.Stripes(:),1e-8);
+ assert(all(hasWidth),'An interval-order width is missing from the bootstrap grid.');
+ measures={'Lag1','Lag2','ConditionalLogMedianDifference'};
+ f=figure('Visible','off','Color','w','Position',[50 50 1550 1150]);
+ t=tiledlayout(f,2,2,'Padding','loose','TileSpacing','loose');
  met={'median_median_Lag1','median_median_Lag2','median_median_RenewalAgingDeviation'};
  ylab={'Lag-one interval correlation','Lag-two interval correlation','Conditional aging-order deviation'};
  for k=1:3
@@ -7855,36 +4497,50 @@ if ~isempty(V12)
    if isempty(v),continue;end
    med(j)=median(v);[lo(j),hi(j)]=v12SubjectCI(v,P.NBootstrap,400+j+k);
   end
+  % Export the same bootstrap estimates used in Figure S5, without resampling twice.
+  order.(['MusicianMedian' measures{k}])=med(refIndex);
+  order.([measures{k} 'Lower95'])=lo(refIndex);
+  order.([measures{k} 'Upper95'])=hi(refIndex);
   errorbar(ax,P.Stripes(isfinite(med)&isfinite(lo)&isfinite(hi)),med(isfinite(med)&isfinite(lo)&isfinite(hi)),med(isfinite(med)&isfinite(lo)&isfinite(hi))-lo(isfinite(med)&isfinite(lo)&isfinite(hi)),hi(isfinite(med)&isfinite(lo)&isfinite(hi))-med(isfinite(med)&isfinite(lo)&isfinite(hi)),'ko-','LineWidth',1.5,'MarkerFaceColor','k');
   xlabel(ax,'Stripe size');ylabel(ax,ylab{k});grid(ax,'on');
-  title(ax,sprintf('%c. Subject-cluster 95%% bootstrap CI','A'+k-1));
+  title(ax,sprintf('%c. Musician bootstrap 95%% CI','A'+k-1));
  end
- title(t,'Representative stratified EEG renewal audit; NOT stripe selection');
- v11SaveFigure(f,OUT,'SUPP_V12_RENEWAL_SUBJECT_BOOTSTRAP',mainPdf);
-end
-% Five-node CS sensitivity audit: A/F/M/P/O, separately from selection.
-% Uses exactly matched temporal windows and channels for all stripe widths.
-if P.V12FiveNodeCS
- fprintf('V12 five-node CS sensitivity audit...\n');
- F5=table();
- for fi=1:nF
-  try
-   [XX,fs,labs]=loadEEG(fullfile(files(fi).folder,files(fi).name));
-   [~,stem]=fileparts(files(fi).name);
-   tk=regexp(stem,'^(D\d+)_B\d+_(T\d+)','tokens','once');
-   if isempty(tk),subject=string(stem);else,subject=string(tk{1});end
-   P5=P;P5.Stripes=P.FiveNodeStripes;
-   r=v12FiveNode(XX,fs,labs,P5);
-   for si=1:numel(P.FiveNodeStripes)
-    F5=[F5;table(string(files(fi).name),subject,P.FiveNodeStripes(si),...
-     r.NNodes(si),r.NEdges(si),r.MeanSignedCS(si),r.MedianAbsCS(si),...
-     'VariableNames',{'File','Subject','Stripe','NNodes','NEdges','MeanSignedCS','MedianAbsCS'})]; %#ok<AGROW>
-   end
-  catch ME
-   fprintf('Five-node audit skipped %s: %s\n',files(fi).name,ME.message);
+ % Fourth panel: same observed residual-life aging data as the separate source figure.
+ writetable(order,fullfile(OUT,'S2_INTERVAL_ORDER.csv'));
+ residual=zeros(0,4);
+ ax=nexttile(t);hold(ax,'on');
+ if ~isempty(representativeTau)
+  tau=double(representativeTau(:));tau=tau(isfinite(tau)&tau>0);
+  ages=unique(max(1,round(prctile(tau,[0 25 50 70]))));
+  tgrid=linspace(0,prctile(tau,85),80);
+  for jj=1:numel(ages)
+   a=ages(jj);den=mean(tau>a);if den<.05,continue;end
+   conditional=arrayfun(@(tt)mean(tau>a+tt)/den,tgrid);
+   nGrid=numel(tgrid);
+   residual=[residual;repmat([representativeStripe a],nGrid,1), ...
+       tgrid(:),conditional(:)]; %#ok<AGROW>
+   plot(ax,tgrid,conditional,'LineWidth',1.6,'DisplayName',sprintf('Age = %.0f',a));
   end
-  fprintf('Five-node audit %d/%d\n',fi,nF);
+  legend(ax,'Location','best','FontSize',10);
+ else
+  text(ax,.5,.5,'Aging data unavailable','Units','normalized','HorizontalAlignment','center');
  end
+ xlabel(ax,'Additional waiting time (samples)');
+ ylabel(ax,'P(T > a+t | T > a)');
+ title(ax,'D. Representative residual-life aging');grid(ax,'on');
+ for aa=findobj(f,'Type','axes')'
+  set(aa,'FontName','Arial','FontSize',12,'LineWidth',1,'Box','off');
+ end
+ title(t,'Stratified EEG renewal audit (not a stripe-selection test)', ...
+  'FontName','Arial','FontSize',17,'FontWeight','bold');
+ v11SaveFigure(f,OUT,'SUPP_V12_RENEWAL_SUBJECT_BOOTSTRAP',mainPdf);
+ writetable(array2table(residual,'VariableNames',{'StripeWidth','AgeSamples', ...
+     'AdditionalSamples','ConditionalSurvival'}),fullfile(OUT,'S2_RESIDUAL_LIFE.csv'));
+end
+
+progress.beginStage('Five-region stripe check',2,nF);
+parts=music2_map(files,@(file,k)fiveNodeRecording(file,P),fullfile(OUT,'CHECKPOINTS_FIVE_NODE'),P.UseParallel,progress);
+F5=vertcat(parts{:});
  if ~isempty(F5)
   writetable(F5,fullfile(OUT,'V12_FIVE_NODE_CS_SENSITIVITY.csv'));
   G5=groupsummary(F5,{'Subject','Stripe'},'median',{'MeanSignedCS','MedianAbsCS','NEdges'});
@@ -7906,45 +4562,31 @@ if P.V12FiveNodeCS
   title(t,'Five-node CS sensitivity (supplement only; not stripe selection)');
   v11SaveFigure(f,OUT,'SUPP_V12_FIVE_NODE_CS',mainPdf);
  end
-end
+
+progress.beginStage('Simulated renewal controls',2,1);
 % Positive and negative control power / false-positive calibration.
-C=v12Controls(P.V12ControlN,P.V12ControlMaxIntervals,P.V12MinIntervals);
+[C,counts]=v12Controls(P.V12ControlN,P.V12ControlMaxIntervals,P.V12MinIntervals);
 writetable(C,fullfile(OUT,'V12_RENEWAL_CONTROL_CALIBRATION.csv'));
-f=figure('Visible','off','Color','w','Position',[80 80 1250 500]);
-t=tiledlayout(f,1,2,'Padding','compact');
+writetable(counts,fullfile(OUT,'S2_CONTROLS.csv'));
+f=figure('Visible','off','Color','w','Position',[80 80 1500 620]);
+t=tiledlayout(f,1,2,'Padding','loose','TileSpacing','loose');
 ax=nexttile(t);bar(ax,categorical(C.Model),C.JointRejectFraction);ylim(ax,[0 1]);
 ylabel(ax,'Joint order test rejection fraction');title(ax,'A. Null calibration and detection power');
 ax=nexttile(t);bar(ax,categorical(C.Model),C.AgingRejectFraction);ylim(ax,[0 1]);
 ylabel(ax,'Conditional aging-order rejection fraction');title(ax,'B. Renewal-aging order test');
-title(t,'Simulated renewal vs dependent controls; nominal alpha = 0.05');
-v11SaveFigure(f,OUT,'SUPP_V12_RENEWAL_CONTROLS',mainPdf);
-% Paired subject-cluster uncertainty for stripe diagnostics. One paired
-% observation per subject (averaged across matched duration/overlap).
-if exist('D','var') && ~isempty(D)
- Z=groupsummary(D,{'Subject','ComparisonStripe'},'median',...
-  {'DeltaR2','DeltaFitDecades','DeltaValidFraction'});
- names={'median_DeltaR2','median_DeltaFitDecades','median_DeltaValidFraction'};
- Tci=table();
- for j=1:numel(P.Stripes)
-  st=P.Stripes(j);if abs(st-P.ReferenceSZ)<1e-8,continue;end
-  zz=Z(abs(Z.ComparisonStripe-st)<1e-8,:);
-  for k=1:3
-   v=zz.(names{k});v=v(isfinite(v));
-   if isempty(v),continue;end
-   [low,high]=v12SubjectCI(v,P.NBootstrap,700+j*10+k);
-   rr=table(st,string(names{k}),numel(v),median(v),low,high,...
-    'VariableNames',{'Stripe','Metric','NSubjects','MedianPairedDifference','CI95Low','CI95High'});
-   Tci=[Tci;rr]; %#ok<AGROW>
-  end
- end
- writetable(Tci,fullfile(OUT,'V12_SUBJECT_PAIRED_BOOTSTRAP_CI.csv'));
+title(t,'Renewal and dependent-process controls', ...
+ 'FontName','Arial','FontSize',17,'FontWeight','bold');
+for aa=findobj(f,'Type','axes')'
+ set(aa,'FontName','Arial','FontSize',13,'LineWidth',1,'Box','off');
+ xtickangle(aa,20);
 end
+v11SaveFigure(f,OUT,'SUPP_V12_RENEWAL_CONTROLS',mainPdf);
 fid=fopen(fullfile(OUT,'V12_INTERPRETATION_AND_LIMITATIONS.txt'),'w');
-fprintf(fid,'V12 tests interval independence (necessary for iid renewal), not a metaphysical binary renewal label.\n');
+fprintf(fid,'The order tests examine dependence between successive waiting times.\n');
 fprintf(fid,'Aging residual-life curves alone cannot discriminate iid renewal from shuffled intervals because they depend on the marginal distribution.\n');
 fprintf(fid,'Conditional-next-interval aging order test compares dependence on previous-interval age, with shuffled intervals as the renewal null.\n');
-fprintf(fid,'Representative audit: one recording per subject/task, one auditory and one sensorimotor channel, 3 stripe widths, bounded continuous segment.\n');
-fprintf(fid,'Subject bootstrap resamples subjects; nine subjects imply wide and unstable population uncertainty.\n');
+fprintf(fid,'Representative audit: one recording per musician and task, up to one temporal and one central channel, four stripe widths, bounded continuous segment.\n');
+fprintf(fid,'Musicians are the resampling units. Both musicians in each pair have separate identifiers.\n');
 fprintf(fid,'Holm channel-level p values are exploratory because channels and repeated recordings are dependent.\n');
 fprintf(fid,'Positive control: iid heavy-tailed intervals. Negative controls: alternating and autoregressive log intervals.\n');
 fprintf(fid,'CS magnitude and renewal never enter stripe selection. Full five-node manuscript CS is NOT recomputed by V12.\n');
@@ -7952,26 +4594,74 @@ fprintf(fid,'Fitted power laws remain exploratory: no exact discrete-tail GOF bo
 fprintf(fid,'V13 deliberately avoids all-channel full-recording MDEA; representative selection is stratified, not exhaustive.\n');
 fclose(fid);
 
-% T00 is assumed Rest; verify task labels against dataset metadata.
-fprintf('\nV19 extension: fine 21-stripe task-vs-Rest five-node sweep...\n');
-% v19FineTaskSweep disabled: replaced by exact primary-pipeline matched sweep.
-% v19FineTaskSweep(files,P,OUT,mainPdf);
-% Curated S4 is replaced by primary-matched figure in master; legacy pack disabled.
-v20PublicationFigures(OUT);
-fprintf('\nV15 diagnostics and figures completed.\n');
-%% Local functions
-end % unifiedV15Diagnostics
-
-function progressUpdate(h,nF)
- persistent count; if isempty(count),count=0;end
- count=count+1;
- if isgraphics(h)
-  try,waitbar(min(1,count/nF),h,sprintf('%d / %d recordings',count,nF));catch,end
- end
+progress.update(1);
 end
+
+function out=renewalRecording(file,fi,P)
+V12=table();representativeTau=[];
+subject=musicianCode(file.name);
+  [XX,~,labs]=loadEEG(fullfile(file.folder,file.name));
+
+  temporal=find(ismember(upper(string(labs)),upper(P.Temporal)));
+  central=find(ismember(upper(string(labs)),upper(P.Central)));
+  idx=unique([temporal(1:min(1,numel(temporal)));central(1:min(1,numel(central)))],'stable');
+  idx=idx(1:min(P.V13MaxChannelsPerRecording,numel(idx)));
+  for ci=idx(:)'
+   x=double(XX(ci,:));x=x(1:min(numel(x),P.V13MaxSamples));
+   if any(~isfinite(x))||numel(x)<256||max(x)==min(x),continue;end
+   for si=1:numel(P.V13RenewalStripes)
+    stripe=P.V13RenewalStripes(si);
+    try
+     [~,infostr]=MDEAcorrected(x,stripe,P.Rule,P.ST,P.EN,0);
+     tau=getTau(infostr);
+     if isempty(representativeTau) && abs(stripe-P.ReferenceSZ)<1e-8 && numel(tau)>200
+      representativeTau=tau(:);
+     end
+     % Use a contiguous central subset for costly permutations.
+     % report full event count separately. Not a replacement for full-sequence tests.
+     nAll=numel(tau);
+     if nAll>P.V13MaxRenewalIntervals
+      first=floor((nAll-P.V13MaxRenewalIntervals)/2)+1;
+      tau=tau(first:first+P.V13MaxRenewalIntervals-1);
+     end
+     a=v12RenewalValidation(tau,P.V12PermutationN,P.V13RenewalSeed+fi*10000+ci*100+si,P.V12MinIntervals);
+     row=table(string(file.name),subject,string(labs(ci)),stripe,...
+      a.N,a.Lag1,a.Lag2,a.P1,a.P2,a.PJoint,a.PCond,a.AgingD,a.AgingP,...
+      a.Age,a.StationarityP,a.Valid,...
+      'VariableNames',{'File','Subject','Channel','Stripe','NIntervals',...
+      'Lag1','Lag2','Lag1P','Lag2P','JointOrderP','ConditionalNextP',...
+      'RenewalAgingDeviation','RenewalAgingP','AgeThreshold','StationarityP','Valid'});
+     row.FullIntervalCount=nAll;
+     V12=[V12;row]; %#ok<AGROW>
+    catch ME
+     fprintf('V13 skip %s / %s / %.3f: %s\n',file.name,char(labs(ci)),stripe,ME.message);
+    end
+   end
+  end
+
+out=struct('rows',V12,'tau',representativeTau);
+end
+
+function [subject,task]=musicianCode(filename)
+tk=regexp(filename,'^D(\d+)_B(\d+)_T(\d+)','tokens','once','ignorecase');
+assert(~isempty(tk),'Invalid recording name %s',filename);
+subject="P_D"+string(str2double(tk{1}))+"_M"+string(str2double(tk{2}));
+task=string(sprintf('T%02d',str2double(tk{3})));
+end
+
+function F5=fiveNodeRecording(file,P)
+[XX,fs,labs]=loadEEG(fullfile(file.folder,file.name));
+subject=musicianCode(file.name);
+P5=P;P5.Stripes=P.FiveNodeStripes;r=v12FiveNode(XX,fs,labs,P5);
+n=numel(P.FiveNodeStripes);
+F5=table(repmat(string(file.name),n,1),repmat(subject,n,1),P.FiveNodeStripes(:), ...
+    r.NNodes,r.NEdges,r.MeanSignedCS,r.MedianAbsCS, ...
+    'VariableNames',{'File','Subject','Stripe','NNodes','NEdges','MeanSignedCS','MedianAbsCS'});
+end
+
 function [X,fs,labels]=loadEEG(path)
  [X,fs,~,chanlocs,EEG]=read_set_file(path);X=double(X);
- if ndims(X)>2,X=reshape(X,size(X,1),[]);end
+ assert(size(X,3)==1,'Expected one continuous recording in %s',path);
  if ~isempty(chanlocs)&&isstruct(chanlocs)&&isfield(chanlocs,'labels')
   labels=string({chanlocs.labels})';
  elseif isstruct(EEG)&&isfield(EEG,'chanlocs')&&isfield(EEG.chanlocs,'labels')
@@ -7989,23 +4679,21 @@ function v14SavePreflight(f,out,name)
   exportgraphics(f,fullfile(out,[name '.pdf']),'ContentType','vector');
   savefig(f,fullfile(out,[name '.fig']));
  catch ME
-  warning('V15:PreflightExport','Could not export %s: %s',name,ME.message);
+  error('Music2:PreflightExport','Could not export %s: %s',name,ME.message);
  end
 end
 
 function R=processRecording(file,P)
- [~,stem]=fileparts(file.name);
- tok=regexp(stem,'^(D\d+)_B\d+_(T\d+)','tokens','once');
- if isempty(tok),subj=string(stem);task="unknown";else,subj=string(tok{1});task=string(tok{2});end
+ [subj,task]=musicianCode(file.name);
  nS=numel(P.Stripes);
  names={'File','Subject','Task','StripeWidth','CS','NValidCSWindows','MeanDelta','VarDelta',...
-  'MuValidFraction','ValidMuMedian','ValidWindowFraction','MDEAFailures','Reason','NWindows','NChannelsA','NChannelsM','SingleAuditory','MuFiniteFraction','MuR2PassFraction','MuSpanPassFraction','MuRangePassFraction','CSFirstHalf','CSSecondHalf','CSHalfDifference','CSHalfValid','MedianTauCount','MedianFitPoints','MedianFitDecades','MedianFitR2','MuInsufficientEventsFraction','MuInsufficientPointsFraction','MuFitEstimableFraction',...
+  'MuValidFraction','ValidMuMedian','ValidWindowFraction','MDEAFailures','Reason','NWindows','NChannelsT','NChannelsC','SingleTemporal','MuFiniteFraction','MuR2PassFraction','MuSpanPassFraction','MuRangePassFraction','CSFirstHalf','CSSecondHalf','CSHalfDifference','CSHalfValid','MedianTauCount','MedianFitPoints','MedianFitDecades','MedianFitR2','MuInsufficientEventsFraction','MuInsufficientPointsFraction','MuFitEstimableFraction',...
   'TailN','TailXmin','TailParetoMu','TailWeibullShape','TailAICPower','TailAICExponential','TailAICWeibull','TailBestModel','TailDeltaAICPower'};
  % Derive types from the actual names so adding diagnostic columns cannot
  % silently break table construction again.
  types=repmat({'double'},1,numel(names));
  types(ismember(names,{'File','Subject','Task','Reason','TailBestModel'}))={'string'};
- types(ismember(names,{'SingleAuditory','CSHalfValid'}))={'logical'};
+ types(ismember(names,{'SingleTemporal','CSHalfValid'}))={'logical'};
  assert(numel(types)==numel(names),'Internal table schema mismatch');
  R=table('Size',[nS numel(names)],'VariableTypes',types,'VariableNames',names);
  R.MedianTauCount=nan(nS,1);R.MedianFitPoints=nan(nS,1);
@@ -8019,16 +4707,16 @@ function R=processRecording(file,P)
  R.File(:)=string(file.name);R.Subject(:)=subj;R.Task(:)=task;R.StripeWidth=P.Stripes(:);
  R.CS(:)=NaN;R.MeanDelta(:)=NaN;R.VarDelta(:)=NaN;R.MuValidFraction(:)=0;
  R.ValidMuMedian(:)=NaN;R.ValidWindowFraction(:)=0;R.Reason(:)="unknown";
- R.SingleAuditory(:)=false; R.CSFirstHalf(:)=NaN; R.CSSecondHalf(:)=NaN; R.CSHalfDifference(:)=NaN; R.CSHalfValid(:)=false; R.MuFiniteFraction(:)=0; R.MuR2PassFraction(:)=0; R.MuSpanPassFraction(:)=0; R.MuRangePassFraction(:)=0;
+ R.SingleTemporal(:)=false; R.CSFirstHalf(:)=NaN; R.CSSecondHalf(:)=NaN; R.CSHalfDifference(:)=NaN; R.CSHalfValid(:)=false; R.MuFiniteFraction(:)=0; R.MuR2PassFraction(:)=0; R.MuSpanPassFraction(:)=0; R.MuRangePassFraction(:)=0;
  try,[X,~,labels]=loadEEG(fullfile(file.folder,file.name));
  catch ME,R.Reason(:)="load_error: "+string(ME.message);return;end
- idxA=find(ismember(lower(labels),lower(P.Auditory)));
- idxM=find(ismember(lower(labels),lower(P.Sensorimotor)));
- if numel(idxA)>P.MaxChannelsA,idxA=idxA(unique(round(linspace(1,numel(idxA),P.MaxChannelsA))));end
- if numel(idxM)>P.MaxChannelsM,idxM=idxM(unique(round(linspace(1,numel(idxM),P.MaxChannelsM))));end
- R.NChannelsA(:)=numel(idxA);R.NChannelsM(:)=numel(idxM);
- R.SingleAuditory(:)=numel(idxA)==1;
- if numel(idxA)<P.MinAuditoryChannels||numel(idxM)<P.MinSensorimotorChannels
+ idxT=find(ismember(lower(labels),lower(P.Temporal)));
+ idxC=find(ismember(lower(labels),lower(P.Central)));
+ if numel(idxT)>P.MaxChannelsT,idxT=idxT(unique(round(linspace(1,numel(idxT),P.MaxChannelsT))));end
+ if numel(idxC)>P.MaxChannelsC,idxC=idxC(unique(round(linspace(1,numel(idxC),P.MaxChannelsC))));end
+ R.NChannelsT(:)=numel(idxT);R.NChannelsC(:)=numel(idxC);
+ R.SingleTemporal(:)=numel(idxT)==1;
+ if numel(idxT)<P.MinTemporalChannels||numel(idxC)<P.MinCentralChannels
   R.Reason(:)="missing_channels";return;end
  L=size(X,2);W=P.WindowSamples;
  if L<W,R.Reason(:)="short_recording";return;end
@@ -8036,7 +4724,7 @@ function R=processRecording(file,P)
  startsBase=unique(round(linspace(1,L-W+1,min(P.MaxWindows,L-W+1))));
  startsFocus=unique(round(linspace(1,L-W+1,min(P.FocusMaxWindows,L-W+1))));
  if numel(startsBase)<P.MinCSWindows,R.Reason(:)="insufficient_windows";return;end
- allCh=unique([idxA(:);idxM(:)]);map=zeros(size(X,1),1);map(allCh)=1:numel(allCh);
+ allCh=unique([idxT(:);idxC(:)]);map=zeros(size(X,1),1);map(allCh)=1:numel(allCh);
  for si=1:nS
   sz=P.Stripes(si);
   if any(abs(sz-P.FocusStripes)<1e-9),starts=startsFocus;else,starts=startsBase;end
@@ -8075,12 +4763,12 @@ function R=processRecording(file,P)
     valid(ci,wi)=rangeOK(ci,wi)&&r2OK(ci,wi)&&npt>=P.MinFitPoints;
    end
   end
-  a=median(d(map(idxA),:),1,'omitnan')';b=median(d(map(idxM),:),1,'omitnan')';
+  a=median(d(map(idxT),:),1,'omitnan')';b=median(d(map(idxC),:),1,'omitnan')';
   good=isfinite(a)&isfinite(b);ng=nnz(good);cs=NaN;
   if ng>=P.MinCSWindows&&std(a(good))>0&&std(b(good))>0
    c=corrcoef(a(good),b(good));cs=c(1,2);
   end
-  % Nonoverlapping temporal halves, using the SAME window centers for every SZ.
+  % Early and late halves of the window indices, using the SAME window centers for every SZ.
   mid=floor(nW/2);
   [c1,n1]=halfCorr(a(1:mid),b(1:mid),P.MinHalfWindows);
   [c2,n2]=halfCorr(a(mid+1:end),b(mid+1:end),P.MinHalfWindows);
@@ -8110,12 +4798,10 @@ function R=processRecording(file,P)
   else,R.Reason(si)="zero_delta_variance";end
  end
 end
+
 function tau=getTau(info)
- tau=[];
- if isstruct(info)&&isfield(info,'Event')&&~isempty(info.Event)
-  ev=info.Event(:)~=0;tau=diff(find(ev));
- end
- tau=double(tau(:));tau=tau(isfinite(tau)&tau>0);
+% The first sample initializes diffusion. Only actual transitions define gaps.
+tau=diff(double(info.StartEvent(:)));tau=tau(isfinite(tau)&tau>0);
 end
 function [u,psi]=survivalPoints(tau)
  tau=double(tau(:));tau=tau(isfinite(tau)&tau>0);
@@ -8173,7 +4859,7 @@ function [mu,r2,lo,hi,npt,span]=muManualFit(tau,P)
  x=log10(u(use));y=log10(psi(use));q=polyfit(x,y,1);
  ss=sum((y-mean(y)).^2);if ss<=eps,return;end
  mu=1-q(1);r2=1-sum((y-polyval(q,x)).^2)/ss;
- lo=P.MuTauStart;hi=P.MuTauEnd;npt=nnz(use);span=log10(hi/lo);
+ lo=min(u(use));hi=max(u(use));npt=nnz(use);span=log10(hi/lo);
 end
 function [mu,r2,lo,hi]=muPreviewFit(tau,P)
  % Display-only fallback: never contributes to MuValidFraction or stripe choice.
@@ -8255,8 +4941,7 @@ function T=v9RecordingSweep(file,P,Q,fi)
  T.Lag1Spearman(:)=NaN;T.RenewalPermutationP(:)=NaN;T.AgingDistance(:)=NaN;
  T.AgingAtAge(:)=NaN;T.AgingSurrogateP(:)=NaN;T.AgingSurrogateZ(:)=NaN;T.MuValidFraction(:)=NaN;
  [~,stem]=fileparts(file.name);
- tok=regexp(stem,'^(D\d+)_B\d+_(T\d+)','tokens','once');
- if isempty(tok),subj=string(stem);task="unknown";else,subj=string(tok{1});task=string(tok{2});end
+ [subj,task]=musicianCode(file.name);
  T.Subject(:)=subj;T.Task(:)=task;
  row=0;
  for wi=1:numel(Q.WindowSeconds)
@@ -8269,13 +4954,13 @@ function T=v9RecordingSweep(file,P,Q,fi)
  end
  try,[X,fs,labels]=loadEEG(fullfile(file.folder,file.name));
  catch ME,T.Reason(:)="load_error: "+string(ME.message);return;end
- idxA=find(ismember(lower(labels),lower(P.Auditory)));
- idxM=find(ismember(lower(labels),lower(P.Sensorimotor)));
- if numel(idxA)<P.MinAuditoryChannels||numel(idxM)<P.MinSensorimotorChannels
+ idxT=find(ismember(lower(labels),lower(P.Temporal)));
+ idxC=find(ismember(lower(labels),lower(P.Central)));
+ if numel(idxT)<P.MinTemporalChannels||numel(idxC)<P.MinCentralChannels
   T.Reason(:)="missing_channels";return;
  end
- idxA=idxA(1:min(numel(idxA),P.MaxChannelsA));
- idxM=idxM(1:min(numel(idxM),P.MaxChannelsM));
+ idxT=idxT(1:min(numel(idxT),P.MaxChannelsT));
+ idxC=idxC(1:min(numel(idxC),P.MaxChannelsC));
  row=0;
  for wi=1:numel(Q.WindowSeconds)
   W=round(Q.WindowSeconds(wi)*fs);
@@ -8291,9 +4976,9 @@ function T=v9RecordingSweep(file,P,Q,fi)
     end
     nW=numel(starts);T.NWindows(row)=nW;
     a=nan(nW,1);b=nan(nW,1);mm=nan(nW,1);rr=nan(nW,1);ss=nan(nW,1);
-    % Use all recognized selected auditory and sensorimotor channels
+    % Use all recognized selected temporal and central channels
     % per window, with all five stripes on identical starts.
-    ac=idxA;mc=idxM; % use all selected auditory/sensorimotor channels
+    ac=idxT;mc=idxC; % use all selected temporal/central channels
     central=ceil(nW/2);tauCentral=[];
     for k=1:nW
      av=nan(numel(ac),1);mv=nan(numel(mc),1);
@@ -8441,36 +5126,6 @@ function C=v9Bootstrap(T,Q)
  end
 end
 
-function a=v11RenewalAudit(tau,B,seed)
- a=struct('N',0,'Lag1',NaN,'Lag2',NaN,'Lag1P',NaN,'Lag2P',NaN,...
- 'OrderP',NaN,'AgingDistance',NaN,'AgingN',0);
- tau=double(tau(:));tau=tau(isfinite(tau)&tau>0);a.N=numel(tau);
- if numel(tau)<50,return;end
- rs=RandStream('mt19937ar','Seed',seed);
- a.Lag1=corr(tau(1:end-1),tau(2:end),'Type','Spearman');
- a.Lag2=corr(tau(1:end-2),tau(3:end),'Type','Spearman');
- age=prctile(tau,35);a.AgingN=nnz(tau>age);
- if a.AgingN>=15
-  tg=unique(prctile(tau,[20 35 50 65 80]));
-  cond=arrayfun(@(t)mean(tau>age+t)/mean(tau>age),tg);
-  base=arrayfun(@(t)mean(tau>t),tg);
-  a.AgingDistance=max(abs(cond-base));
- end
- obs=agedCountStatistic(tau,age);
- n1=nan(B,1);n2=n1;no=n1;
- for i=1:B
-  z=tau(randperm(rs,numel(tau)));
-  n1(i)=corr(z(1:end-1),z(2:end),'Type','Spearman');
-  n2(i)=corr(z(1:end-2),z(3:end),'Type','Spearman');
-  no(i)=agedCountStatistic(z,age);
- end
- a.Lag1P=(1+nnz(abs(n1)>=abs(a.Lag1)))/(B+1);
- a.Lag2P=(1+nnz(abs(n2)>=abs(a.Lag2)))/(B+1);
- no=no(isfinite(no));
- if isfinite(obs)&&~isempty(no)
-  a.OrderP=(1+nnz(abs(no-median(no))>=abs(obs-median(no))))/(1+numel(no));
- end
-end
 function v11SaveFigure(f,out,name,pdf)
  exportgraphics(f,fullfile(out,[name '.jpg']),'Resolution',600);
  exportgraphics(f,fullfile(out,[name '.pdf']),'ContentType','vector');
@@ -8527,14 +5182,17 @@ function [lo,hi]=v12SubjectCI(v,B,seed)
  for b=1:B,boot(b)=median(v(randi(rs,numel(v),[numel(v) 1])));end
  ci=prctile(boot,[2.5 97.5]);lo=ci(1);hi=ci(2);
 end
-function C=v12Controls(B,N,minN)
+function [C,counts]=v12Controls(B,N,minN)
  % Repeated simulations: false-positive rate for iid renewal and sensitivity
  % for correlated nonrenewal, using the same diagnostic code.
  models=["IID_Pareto","IID_Weibull","Alternating","Log_AR1"];
  C=table(models',zeros(4,1),zeros(4,1),zeros(4,1),...
   'VariableNames',{'Model','JointRejectFraction','AgingRejectFraction','ConditionalRejectFraction'});
  rs=RandStream('mt19937ar','Seed',18021988);
- nRep=30;Ptest=99;
+ nRep=B;Ptest=99;
+ counts=table(models',repmat(B,4,1),repmat(N,4,1),repmat(Ptest,4,1), ...
+     zeros(4,1),zeros(4,1),'VariableNames',{'Model','NSequences','IntervalsPerSequence', ...
+     'Permutations','JointLagRejectCount','ConditionalMedianRejectCount'});
  for j=1:4
   q=zeros(nRep,3);
   for r=1:nRep
@@ -8551,23 +5209,21 @@ function C=v12Controls(B,N,minN)
      tau=ceil(exp(2+z));
    end
    a=v12RenewalValidation(tau,Ptest,100000*j+r,minN);
+   assert(a.Valid,'An interval-order control lacked enough valid intervals.');
    q(r,:)=[a.PJoint<.05,a.AgingP<.05,a.PCond<.05];
   end
   C.JointRejectFraction(j)=mean(q(:,1));
   C.AgingRejectFraction(j)=mean(q(:,2));
+  counts.JointLagRejectCount(j)=sum(q(:,1));
+  counts.ConditionalMedianRejectCount(j)=sum(q(:,2));
   C.ConditionalRejectFraction(j)=mean(q(:,3));
  end
 end
 
 function R=v12FiveNode(X,fs,labels,P)
- % Five nonoverlapping anatomical groups. These mappings are documented here
- % and MUST be checked against the manuscript channel-to-region mapping.
- names={... 
-  ["FT7","FT8","T7","T8","TP7","TP8"],...
-  ["FP1","FP2","F1","F2","F3","F4","F5","F6","F7","F8","FZ","AF3","AF4"],...
-  ["FC1","FC2","FC3","FC4","C1","C2","C3","C4","C5","C6","CZ"],...
-  ["CP1","CP2","CP3","CP4","P1","P2","P3","P4","P5","P6","P7","P8","PZ"],...
-  ["PO3","PO4","PO7","PO8","O1","O2","OZ"]};
+
+ [montage,~]=music2_regions();
+ names=cellfun(@string,montage,'UniformOutput',false);
  idx=cell(1,5);
  for g=1:5
   q=find(ismember(upper(string(labels)),upper(names{g})));
@@ -8605,466 +5261,1767 @@ function R=v12FiveNode(X,fs,labels,P)
  end
 end
 
-function v19FineTaskSweep(files,Pbase,OUT,mainPdf)
-P=struct();P.Stripes=round((.14:.005:.24)*10000)/10000;
-P.ST=Pbase.ST;P.EN=Pbase.EN;P.Rule=Pbase.Rule;
-P.WindowSeconds=6.4;P.NWindows=16;P.MinPairedWindows=8;
-P.MaxChannelsPerGroup=2;P.BootstrapN=2000;
-P.UseParallel=Pbase.UseParallel;P.Reference=Pbase.ReferenceSZ;
-P.Rest='T00';P.Tasks={'T01','T02','T03','T04','T05','T06'};
-P.Groups={ ...
- {'FT7','FT8','T7','T8','TP7','TP8'}, ...
- {'FP1','FP2','F1','F2','F3','F4','F5','F6','F7','F8','FZ','AF3','AF4'}, ...
- {'FC1','FC2','FC3','FC4','C1','C2','C3','C4','C5','C6','CZ'}, ...
- {'CP1','CP2','CP3','CP4','P1','P2','P3','P4','P5','P6','P7','P8','PZ'}, ...
- {'PO3','PO4','PO7','PO8','O1','O2','OZ'}};
-P.NodeLabels={'Audio','Frontal','Motor','Parietal','Occipital'};
-OUT=fullfile(OUT,'FINE_TASK_CS');if ~isfolder(OUT),mkdir(OUT);end
-rng(20261023);
-N=numel(files);C=cell(N,1);
-fprintf('V16: %d recordings x %d stripe widths, %d windows per width.\n',N,numel(P.Stripes),P.NWindows);
-usePar=P.UseParallel&&license('test','Distrib_Computing_Toolbox');
-if usePar
- try
-  if isempty(gcp('nocreate')),parpool('local');end
- catch ME
-  warning('Parallel pool unavailable; running serial: %s',ME.message);usePar=false;
- end
-end
-h=waitbar(0,'Five-node fine stripe sweep','Name','V16 overall progress');count=0;
-if usePar
- dq=parallel.pool.DataQueue;
- afterEach(dq,@advance);
- parfor i=1:N
-  C{i}=v19AnalyzeFile(files(i),P);send(dq,1);
- end
-else
- for i=1:N
-  C{i}=v19AnalyzeFile(files(i),P);advance(1);
- end
-end
-if isgraphics(h),close(h);end
-C=C(~cellfun(@isempty,C));assert(~isempty(C),'No valid recording results');
-Raw=vertcat(C{:});writetable(Raw,fullfile(OUT,'V16_RECORDING_EDGE_CS.csv'));
-% Median across repeated blocks WITHIN subject/task/stripe/edge.
-BySubject=groupsummary(Raw,{'Subject','Task','Stripe','Edge'},'median','CS');
-BySubject=BySubject(:,{'Subject','Task','Stripe','Edge','median_CS'});
-writetable(BySubject,fullfile(OUT,'V16_SUBJECT_TASK_EDGE_CS.csv'));
-% Strict matched subject, edge and stripe. Missing edges are never replaced with 0.
-Rest=BySubject(BySubject.Task==string(P.Rest),{'Subject','Stripe','Edge','median_CS'});
-Rest.Properties.VariableNames{4}='RestCS';
-Task=BySubject(BySubject.Task~=string(P.Rest),:);
-Paired=innerjoin(Task,Rest,'Keys',{'Subject','Stripe','Edge'});
-Paired.DeltaCS=Paired.median_CS-Paired.RestCS;
-writetable(Paired,fullfile(OUT,'V16_SUBJECT_PAIRED_EDGE_DELTA_CS.csv'));
-assert(~isempty(Paired),'No matched Rest/task results. Verify T00 is Rest and recording filenames.');
-% Per subject and task: signed edge-average, plus magnitude of changes without sign cancellation.
-ST=groupsummary(Paired,{'Subject','Task','Stripe'},'mean','DeltaCS');
-ST=ST(:,{'Subject','Task','Stripe','mean_DeltaCS'});
-AbsP=Paired;AbsP.AbsDelta=abs(AbsP.DeltaCS);
-AA=groupsummary(AbsP,{'Subject','Task','Stripe'},'mean','AbsDelta');
-ST=innerjoin(ST,AA(:,{'Subject','Task','Stripe','mean_AbsDelta'}),'Keys',{'Subject','Task','Stripe'});
-writetable(ST,fullfile(OUT,'V16_SUBJECT_TASK_SUMMARY.csv'));
-% Equal subject weight, and equal task weight for pooled descriptive summaries.
-Summary=table();
-for k=1:numel(P.Tasks)
- task=string(P.Tasks{k});
- for s=P.Stripes
-  z=ST(ST.Task==task&abs(ST.Stripe-s)<1e-9,:);
-  a=z.mean_DeltaCS;a=a(isfinite(a));b=z.mean_AbsDelta;b=b(isfinite(b));
-  [med,lo,hi]=v19CiSubjects(a,P.BootstrapN,round(s*100000)+k*1000);
-  Summary=[Summary;table(task,s,numel(a),med,lo,hi,mean(b,'omitnan'), ...
-   'VariableNames',{'Task','Stripe','NSubjects','MeanSignedDeltaCS','CI95Low','CI95High','MeanAbsDeltaCS'})]; %#ok<AGROW>
- end
-end
-writetable(Summary,fullfile(OUT,'V16_TASK_STRIPE_SUMMARY.csv'));
-% Aggregate tasks within each subject to avoid pseudoreplication.
-Pooled=groupsummary(ST,{'Subject','Stripe'},'mean',{'mean_DeltaCS','mean_AbsDelta'});
-Pool=table();
-for s=P.Stripes
- z=Pooled(abs(Pooled.Stripe-s)<1e-9,:);
- a=z.mean_mean_DeltaCS;a=a(isfinite(a));b=z.mean_mean_AbsDelta;b=b(isfinite(b));
- [v,lo,hi]=v19CiSubjects(a,P.BootstrapN,round(s*100000)+300);
- [av,al,ah]=v19CiSubjects(b,P.BootstrapN,round(s*100000)+500);
- Pool=[Pool;table(s,numel(a),v,lo,hi,av,al,ah,...
-  'VariableNames',{'Stripe','NSubjects','MeanSignedDeltaCS','CI95Low','CI95High','MeanAbsDeltaCS','AbsCI95Low','AbsCI95High'})]; %#ok<AGROW>
-end
-writetable(Pool,fullfile(OUT,'V16_POOLED_SUBJECT_SUMMARY.csv'));
-% Figure S3: six tasks and one pooled panel. Avoid visual cherry-picking.
-f=figure('Visible','off','Color','w','Position',[100 100 1350 880]);
-tl=tiledlayout(f,3,3,'TileSpacing','compact','Padding','compact');
-for k=1:numel(P.Tasks)
- ax=nexttile(tl);z=Summary(Summary.Task==string(P.Tasks{k}),:);
- v19DrawCI(ax,z.Stripe,z.MeanSignedDeltaCS,z.CI95Low,z.CI95High,P.Reference);
- title(ax,strrep(P.Tasks{k},'T','Task T'),'FontWeight','normal');
- ylabel(ax,'Mean signed \DeltaCS');xlabel(ax,'Stripe size');
-end
-ax=nexttile(tl,[1 3]);v19DrawCI(ax,Pool.Stripe,Pool.MeanSignedDeltaCS,Pool.CI95Low,Pool.CI95High,P.Reference);
-title(ax,'Pooled across tasks (equal subject weight)','FontWeight','normal');
-ylabel(ax,'Mean signed \DeltaCS');xlabel(ax,'Stripe size');
-title(tl,'S3 | Task minus Rest: five-node CS stripe sensitivity','FontSize',12);
-exportgraphics(f,fullfile(OUT,'SUPP_S3_TASK_SPECIFIC_FINE_STRIPE.jpg'),'Resolution',600);
-exportgraphics(f,fullfile(OUT,'SUPP_S3_TASK_SPECIFIC_FINE_STRIPE.pdf'),'ContentType','vector');
-exportgraphics(f,mainPdf,'ContentType','vector','Append',true);
-savefig(f,fullfile(OUT,'SUPP_S3_TASK_SPECIFIC_FINE_STRIPE.fig'));close(f);
-% Figure S4: pooled absolute change is secondary; never used to pick the reference.
-f=figure('Visible','off','Color','w','Position',[100 100 1000 520]);ax=axes(f);
-v19DrawCI(ax,Pool.Stripe,Pool.MeanAbsDeltaCS,Pool.AbsCI95Low,Pool.AbsCI95High,P.Reference);
-ylabel(ax,'Mean absolute edge change |Task - Rest|');xlabel(ax,'Stripe size');
-title(ax,'S4 | Five-node change magnitude (secondary; not selection criterion)','FontWeight','normal');
-exportgraphics(f,fullfile(OUT,'SUPP_S4_ABSOLUTE_EDGE_CHANGE.jpg'),'Resolution',600);
-exportgraphics(f,fullfile(OUT,'SUPP_S4_ABSOLUTE_EDGE_CHANGE.pdf'),'ContentType','vector');
-exportgraphics(f,mainPdf,'ContentType','vector','Append',true);
-savefig(f,fullfile(OUT,'SUPP_S4_ABSOLUTE_EDGE_CHANGE.fig'));close(f);
-% Edge-level table enables subsequent network inference without rerunning MDEA.
-EdgeSummary=groupsummary(Paired,{'Task','Stripe','Edge'},'mean','DeltaCS');
-writetable(EdgeSummary,fullfile(OUT,'V16_EDGE_TASK_STRIPE_SUMMARY.csv'));
-save(fullfile(OUT,'V16_RESULTS.mat'),'P','Raw','BySubject','Paired','ST','Summary','Pool','EdgeSummary','-v7.3');
-fid=fopen(fullfile(OUT,'INTERPRETATION.txt'),'w');
-fprintf(fid,['V16 task-specific five-node stripe sensitivity. T00 assumed Rest; verify task mapping.\n',...
- 'All six non-Rest tasks analyzed; signed Task-Rest per matched subject/edge.\n',...
- 'Repeated blocks summarized within subject. Subjects are bootstrap units.\n',...
- 'Task mean averages available edge differences; missing edges are not imputed.\n',...
- 'Reference 0.18 is prespecified; do not select stripe from maximum observed effect.\n',...
- 'Pointwise 95%% bootstrap intervals are descriptive, not simultaneous bands.\n',...
- 'No correction for 21 stripes x 6 tasks x 10 edges; no inferential peak claim.\n',...
- 'Matched channel labels and time window positions across stripe sizes; no renewal rerun.\n',...
- 'This focused audit uses 16 uniformly spaced windows, not necessarily the full main pipeline.\n',...
- 'Output: S3 task curves and S4 absolute edge change, 600-dpi JPG + vector PDF.\n']);fclose(fid);
-fprintf('Done. Outputs: %s\n',OUT);
- function advance(~)
-  count=count+1;
-  if isgraphics(h),waitbar(count/N,h,sprintf('V16 five-node fine sweep: %d/%d',count,N));end
- end
-end
-
-function T=v19AnalyzeFile(file,P)
-T=table();
-tok=regexp(file.name,'^(D\d+)_B\d+_(T\d+)','tokens','once');
-if isempty(tok),return;end
-subject=string(tok{1});task=string(tok{2});
-if ~ismember(task,[string(P.Rest),string(P.Tasks)]),return;end
-try
- [X,fs,labels]=loadEEG(fullfile(file.folder,file.name));
- catch ME
- warning('Skipping %s: %s',file.name,ME.message);return;
-end
-W=round(P.WindowSeconds*fs);if W>size(X,2),return;end
-starts=unique(round(linspace(1,size(X,2)-W+1,P.NWindows)));
-idx=cell(1,5);labs=upper(string(labels));
-for g=1:5
- ii=find(ismember(labs,upper(string(P.Groups{g}))));
- idx{g}=ii(1:min(numel(ii),P.MaxChannelsPerGroup));
-end
-% Channel mapping fixed across all widths and tasks; all ten edges retained if estimable.
-rows=cell(numel(P.Stripes)*10,1);nr=0;
-for s=P.Stripes
- D=nan(numel(starts),5);
- for g=1:5
-  for w=1:numel(starts)
-   vv=nan(numel(idx{g}),1);
-   for c=1:numel(idx{g})
-    x=double(X(idx{g}(c),starts(w):starts(w)+W-1));
-    if any(~isfinite(x))||max(x)==min(x),continue;end
-    try
-     val=MDEAcorrected(x,s,P.Rule,P.ST,P.EN,0);
-     if isfinite(val),vv(c)=val;end
-    catch
-    end
-   end
-   if any(isfinite(vv)),D(w,g)=median(vv,'omitnan');end
-  end
- end
- for a=1:4
-  for b=a+1:5
-   ok=isfinite(D(:,a))&isfinite(D(:,b));v=NaN;
-   if nnz(ok)>=P.MinPairedWindows && std(D(ok,a))>0 && std(D(ok,b))>0
-    z=corrcoef(D(ok,a),D(ok,b));v=z(1,2);
-   end
-   nr=nr+1;
-   rows{nr}=table(string(file.name),subject,task,s,string([P.NodeLabels{a} '-' P.NodeLabels{b}]),v,nnz(ok),...
-    'VariableNames',{'File','Subject','Task','Stripe','Edge','CS','NPairedWindows'});
-  end
- end
-end
-T=vertcat(rows{1:nr});
-end
-function [m,lo,hi]=v19CiSubjects(x,B,seed)
-x=x(isfinite(x));n=numel(x);m=NaN;lo=NaN;hi=NaN;
-if n==0,return;end
-m=mean(x);
-if n<2,return;end
-st=rng;rng(seed,'twister');
-bs=zeros(B,1);
-for j=1:B,bs(j)=mean(x(randi(n,n,1)));end
-rng(st);q=prctile(bs,[2.5 97.5]);lo=q(1);hi=q(2);
-end
-function v19DrawCI(ax,x,y,lo,hi,ref)
-hold(ax,'on');good=isfinite(x)&isfinite(y);
-plot(ax,x(good),y(good),'-o','Color',[.12 .30 .52],'LineWidth',1.5,'MarkerSize',4,'MarkerFaceColor',[.12 .30 .52]);
-for i=find(good & isfinite(lo) & isfinite(hi))'
- line(ax,[x(i) x(i)],[lo(i) hi(i)],'Color',[.65 .70 .75],'LineWidth',1);
-end
-xline(ax,ref,'--','Color',[.4 .4 .4]);yline(ax,0,':','Color',[.5 .5 .5]);
-grid(ax,'on');box(ax,'off');set(ax,'FontSize',9,'LineWidth',.8);
-xlim(ax,[min(x)-.003 max(x)+.003]);
-end
-
-
-function v20PublicationFigures(out)
-% Exactly six publication-oriented pages; detailed diagnostics are preserved.
-% recomputed, interpolated, or relabelled as new scientific measurements.
-% Composite PDF pages contain 600-dpi raster images; source vector PDFs
-figdir=fullfile(out,'FINAL_SUPPLEMENTARY_FIGURES');
-if ~isfolder(figdir),mkdir(figdir);end
-oldpdf=fullfile(figdir,'ALL_SUPPLEMENTARY_FIGURES.pdf');
-if isfile(oldpdf),delete(oldpdf);end
-PAGES={...
- 'S01_MDEA_SCALING', {'SUPP_S1_REPRESENTATIVE_MDEA_FITS'}, 'MDEA scaling and approved fit regions';...
- 'S02_STRIPE_VALIDATION', {'SUPP_MDEA_DELTA_SENSITIVITY','SUPP_STRIPE_FIT_DIAGNOSTICS'}, 'Stripe-width sensitivity: MDEA stability and survival-fit quality';...
- 'S03_SURVIVAL_FITS', {'SUPP_S1_REPRESENTATIVE_SURVIVAL_FITS'}, 'Representative survival exponent fits';...
- 'S04_TASK_SPECIFIC_CS', {fullfile('FINE_TASK_CS','SUPP_S3_TASK_SPECIFIC_FINE_STRIPE')}, 'Signed task-minus-Rest five-node CS: 21-width sweep';...
- 'S05_RENEWAL_DEPENDENCE_AGING', {'SUPP_V12_RENEWAL_SUBJECT_BOOTSTRAP','SUPP_V13_RENEWAL_AGING_CURVES'}, 'Interval-order dependence and residual-life aging';...
- 'S06_RENEWAL_CONTROLS', {'SUPP_V12_RENEWAL_CONTROLS'}, 'Renewal and dependent-process control calibration'...
-};
-PAGES(4,:)=[]; % S4 is supplied by matched main-pipeline sensitivity.
-idx=fopen(fullfile(figdir,'FIGURE_INDEX_AND_CAPTION_NOTES.txt'),'w');
-assert(idx>0,'Cannot create figure index');
-fprintf(idx,'FINAL SUPPLEMENTARY FIGURES: six pages in numbered order.\n');
-fprintf(idx,'Original detailed V15/V16 diagnostic figures and tables remain in the parent output.\n');
-fprintf(idx,'Primary stripe 0.18 is prespecified from the main Music2 analysis, not selected from task-effect peaks.\n');
-fprintf(idx,'MDEA diffusion entropy R2 and waiting-time survival R2 are different diagnostics.\n');
-fprintf(idx,'Task comparison uses signed CS_task - CS_rest, with T00 assumed Rest (verify metadata).\n');
-fprintf(idx,'S4 is replaced by matched full-cohort nine-geometry analysis from main pipeline.\n');
-fprintf(idx,'Matched S4 is descriptive and does not claim subject-level confidence intervals.\n');
-fprintf(idx,'Residual-life aging alone does not test interval independence or prove renewal.\n');
-fprintf(idx,'Composites embed existing 600-dpi JPGs and thus PDFs are raster, not vector.\n');
-fprintf(idx,'For vector source artwork see original individual PDFs in the parent output.\n\n');
-for k=1:size(PAGES,1)
- name=PAGES{k,1};sources=PAGES{k,2};pageTitle=PAGES{k,3};
- f=figure('Visible','off','Color','w','Units','pixels','Position',[100 100 1800 1100]);
- tl=tiledlayout(f,numel(sources),1,'TileSpacing','compact','Padding','compact');
- if ~ismember(name,{'S01_MDEA_SCALING','S03_SURVIVAL_FITS'})
- title(tl,sprintf('%s | %s',name,pageTitle),'FontName','Arial','FontSize',17,'FontWeight','bold');
-end
- for j=1:numel(sources)
-  fn=fullfile(out,[sources{j} '.jpg']);
-  if ~isfile(fn)
-   close(f);fclose(idx);error('Missing figure source: %s',fn);
-  end
-  ax=nexttile(tl);img=imread(fn);image(ax,img);axis(ax,'image');axis(ax,'off');
- end
- exportgraphics(f,fullfile(figdir,[name '.jpg']),'Resolution',600);
- exportgraphics(f,fullfile(figdir,[name '.pdf']),'ContentType','image','Resolution',600);
- exportgraphics(f,oldpdf,'ContentType','image','Resolution',600,'Append',k>1);
- savefig(f,fullfile(figdir,[name '.fig']));close(f);
- fprintf(idx,'S%d: %s\n',k,pageTitle);
- for j=1:numel(sources),fprintf(idx,'    source: %s\n',sources{j});end
-end
-fprintf(idx,'\nAdditional diagnostic data are not part of the primary Rest-referenced inference.\n');
-fprintf(idx,'All numerical CSV/MAT outputs are retained in the parent folder.\n');
-fclose(idx);
-fprintf('Six final supplementary pages: %s\n',figdir);
-fprintf('Combined six-page PDF: %s\n',oldpdf);
-end
-
-
-function final_statistical_validation(M)
-% Rest-referenced statistical audit from saved recording-level signed CS.
-% No direct musical-task-versus-musical-task inference is performed.
-% Does not rerun MDEA. Dyad 9 has been excluded upstream.
-D=fullfile(M,'FULL_COHORT_ROBUSTNESS');
-R=readtable(fullfile(D,'ALL_EDGES_ALL_GEOMETRIES.csv'));
-C=readtable(fullfile(D,'SIGNED_CS_MATCHED_TASK_VS_REST_BY_GEOMETRY.csv'));
+function music2_assemble(M,S)
+% Use the original vector figure handles for every page, including S7.
+F=fullfile(M,'UNIFIED_PUBLICATION','SUPPLEMENTARY');
+if ~isfolder(F),mkdir(F);end
+assert(isfile(fullfile(M,'COHORT_EXCLUSION_AUDIT.txt'))&&isfile(fullfile(S,'COHORT_EXCLUSION_AUDIT.txt')), ...
+    'Missing cohort audit in the analysis folder.');
 V=fullfile(M,'UNIFIED_PUBLICATION','STATISTICAL_VALIDATION');
-if ~isfolder(V),mkdir(V);end
-C.GlobalBH=final_bh(C.P); C.GlobalBY=min(1,C.GlobalBH*sum(1./(1:sum(isfinite(C.P)))));
-writetable(C,fullfile(V,'GLOBAL_540_CONTRAST_FDR.csv'));
-% VERIFIED COHORT: Dyad 9 excluded, with 8 dyads and 16 distinct musicians.
-assert(~any(R.Dyad==9),'Dyad 9 leaked into statistical validation.');
-contexts=unique(R(:,{'Dyad','Musician'}),'rows');
-assert(height(contexts)==16,'Expected exactly 16 musician contexts after Dyad 9 exclusion.');
-assert(numel(unique(contexts.Dyad))==8,'Expected exactly 8 dyads.');
-K=contexts;
-K.Context=strcat(string(K.Dyad),'_',string(K.Musician));
-K.PersonID=strcat("P_D",string(K.Dyad),"_M",string(K.Musician));
-assert(numel(unique(K.PersonID))==16,'Expected exactly 16 independent musicians.');
-writetable(K(:,{'Dyad','Musician','PersonID'}), ...
- fullfile(V,'MUSICIAN_ID_MAP_USED.csv'));
-missingFlag=fullfile(V,'REQUIRES_PERSON_ID_MAPPING.txt');
-if isfile(missingFlag),delete(missingFlag);end
-R.Context=strcat(string(R.Dyad),'_',string(R.Musician));
-[tf,loc]=ismember(R.Context,K.Context);
-assert(all(tf),'Missing musician identity mapping for one or more contexts.');
-R.PersonID=K.PersonID(loc);
-assert(numel(unique(R.PersonID))==16,'Participant count mismatch.');
-stripes=.18; taskNames={'Coordination','Call-response','Familiar','Unfamiliar','Improvisation','Listening'};
-T=table();
-rng(260924,'twister'); nBoot=5000;
-for si=1:numel(stripes)
- if abs(stripes(si)-.18)<1e-10
-  X=R;
- else
-  d2=fullfile(M,'STRIPE_SIZE_SENSITIVITY',sprintf('STRIPE_%03d',round(stripes(si)*1000)), ...
-   'FULL_COHORT_ROBUSTNESS','ALL_EDGES_ALL_GEOMETRIES.csv');
-  X=readtable(d2);X.Context=strcat(string(X.Dyad),'_',string(X.Musician));
-  [ok,ii]=ismember(X.Context,K.Context);assert(all(ok));X.PersonID=K.PersonID(ii);
-  assert(numel(unique(X.PersonID))==16,'Stripe analysis does not contain all 16 musicians.');
- end
- X=X(abs(X.WindowSeconds-6.4)<1e-9 & abs(X.Overlap-.50)<1e-12,:);
- assert(~isempty(X),'Missing primary 6.4-second / 50%% geometry');
- X.Edge=string(X.Edge);
- X.Key=strcat(X.Context,'|',string(X.WindowSeconds),'|',string(X.Overlap),'|',X.Edge);
- ref=X(X.Task==0,:); a=X(X.Task~=0,:);
- [ok,idx]=ismember(a.Key,ref.Key);
- assert(all(ok),'Missing Rest for some task recordings.');
- a.DeltaCS=a.SignedCS-ref.SignedCS(idx);
- people=unique(a.PersonID);n=numel(people);
- % Per-person network average: first across edges/geometries/contexts, then participants.
- % Six independent targets are each task minus Rest, NOT task discrimination.
- E=nan(n,6);
- for pi=1:n
-  for t=1:6
-   vals=a.DeltaCS(a.PersonID==people(pi)&a.Task==t);
-   if ~isempty(vals),E(pi,t)=mean(vals,'omitnan');end
-  end
- end
- for t=1:6
-  x=E(:,t);x=x(isfinite(x));nn=numel(x);if nn<8,continue;end
-  boots=nan(nBoot,1);
-  for b=1:nBoot,boots(b)=mean(x(randi(nn,nn,1)));end
-  ci=prctile(boots,[2.5 97.5]);
-  T=[T;table(stripes(si),t,string(taskNames{t}),nn,mean(x),ci(1),ci(2), ...
-   'VariableNames',{'Stripe','Task','TaskLabel','NPeople','MeanDeltaCS','CI_Low','CI_High'})]; %#ok<AGROW>
- end
- if abs(stripes(si)-.18)<1e-10
-  % Two-sided participant-level sign-flip p-values, followed by Holm.
-  % One shared sign per musician across the six task contrasts preserves
-  % their dependence. Each task's raw p uses its OWN null distribution;
-  % Holm then controls the six-task family-wise error rate.
-  obs=nan(1,6);for t=1:6,obs(t)=final_studentized(E(:,t));end
-  nPerm=10000; nullT=nan(nPerm,6);
-  for b=1:nPerm
-   flip=2*(rand(n,1)>.5)-1;
-   for t=1:6,nullT(b,t)=final_studentized(E(:,t).*flip);end
-  end
-  rawP=nan(6,1);
-  for t=1:6
-   if sum(isfinite(E(:,t)))>=8
-    rawP(t)=(1+sum(abs(nullT(:,t))>=abs(obs(t))))/(nPerm+1);
-   end
-  end
-  holmP=final_holm(rawP);
-  result=table((1:6)',string(taskNames)',obs',rawP,holmP,holmP<.05, ...
-   'VariableNames',{'Task','TaskLabel','ObservedT','RawPermutationP','HolmFWERP','SignificantHolm05'});
-  writetable(result,fullfile(V,'PRIMARY_6p4s_50pct_NETWORK_SIX_TASK_HOLM.csv'));
-  % Keep a human-readable primary result table with estimates, intervals,
-  % raw and corrected p values in one CSV.
-  current=T(abs(T.Stripe-.18)<1e-10,:);
-  assert(height(current)==6,'Six task estimates expected for central stripe.');
-  current.RawPermutationP=rawP;
-  current.HolmFWERP=holmP;
-  current.SignificantHolm05=holmP<.05;
-  writetable(current,fullfile(V,'PRIMARY_6p4s_50pct_COMPLETE_PRIMARY_RESULTS.csv'));
-
- end
+labels={'S01_MDEA_SCALING','S02_STRIPE_VALIDATION','S03_SURVIVAL_FITS', ...
+    'S04_MATCHED_STRIPE_CS','S05_RENEWAL_DEPENDENCE_AGING','S06_RENEWAL_CONTROLS','S07_GLOBAL_MULTIPLICITY'};
+src={fullfile(S,'SUPP_S1_REPRESENTATIVE_MDEA_FITS'),'', ...
+    fullfile(S,'SUPP_S1_REPRESENTATIVE_SURVIVAL_FITS'),fullfile(M,'UNIFIED_VALIDATION',labels{4}), ...
+    fullfile(S,'SUPP_V12_RENEWAL_SUBJECT_BOOTSTRAP'),fullfile(S,'SUPP_V12_RENEWAL_CONTROLS'),fullfile(V,labels{7})};
+combined=fullfile(F,'ALL_SUPPLEMENTARY_FIGURES.pdf');
+for k=1:numel(labels)
+    base=fullfile(F,labels{k});
+    if k==2
+        f=stripePanels(readtable(fullfile(S,'STRIPE_DECISION_SUMMARY.csv')));
+        savefig(f,[base '.fig']);
+        exportgraphics(f,[base '.pdf'],'ContentType','vector');
+        exportgraphics(f,[base '.jpg'],'Resolution',600);
+    else
+        for ext={'.pdf','.jpg','.fig'}
+            copyfile([src{k} ext{1}],[base ext{1}]);
+        end
+        f=openfig([base '.fig'],'new','invisible');
+    end
+    exportgraphics(f,combined,'ContentType','vector','Append',k>1);
+    close(f);
 end
-writetable(T,fullfile(V,'PRIMARY_6p4s_50pct_CLUSTER_BOOTSTRAP_STRIPE_TASK_CI.csv'));
-% Global 540-contrast visualization omitted from primary outputs (secondary descriptive CSV retained).
-final_ci_figure(T,V);
-primary_geometry_inference_figure(T,V,M);
-
-fid=fopen(fullfile(V,'STATISTICAL_VALIDATION_README.txt'),'w');
-fprintf(fid,'Dyad 9 excluded entirely before processing; 8 dyads and 16 independent musicians.\n');
-fprintf(fid,'Bootstrap: 5000 independent-musician resamples per stripe and task.\n');
-fprintf(fid,'PRIMARY 6.4s/50%%: 10000 musician-level sign flips for raw two-sided task p-values; Holm-Bonferroni adjustment across six Rest-referenced tasks.\n');
-fprintf(fid,'All 540 edge/task/geometry tests are exploratory robustness diagnostics, not primary inferential claims.\n');
-fprintf(fid,['Cluster bootstrap CIs are pointwise, not simultaneous.\n', ...
- 'Primary geometry was chosen after exploratory review of the nine geometries; disclose post-hoc selection. Holm does not correct for geometry selection.\n']);
-fprintf(fid,'Permutation inference assumes participant-level sign symmetry under the null.\n');
-fprintf(fid,'No inferential claims should be made from geometry-level counts alone.\n');
+fid=fopen(fullfile(F,'FIGURE_NOTES.txt'),'w');
+fprintf(fid,'%s\n', ...
+    'S1 and S3 illustrate the separate 10,000-sample diagnostic windows. The primary 6.4 s estimator is checked in MDEA_WINDOW_DIAGNOSTICS during the main analysis.', ...
+    'S2 summarizes the estimator and waiting-time fits separately. S3 uses observed points in the nominal 2 to 20 sample interval.', ...
+    'S4 uses the primary five-region rules across all nine geometries. Stripe 0.18 is reused. PRIMARY_SUPPLEMENT_EXACT_MATCH is an internal consistency check.', ...
+    'S5 uses one temporal and one central channel when available, with musician identifiers that retain the position within the pair.', ...
+    'S6 compares the interval procedures under four simulated models, with 30 realizations each.', ...
+    'S7 compares six-task within-edge BH with global BH and BY across finite edge-task-geometry tests.');
 fclose(fid);
 end
 
-
-function primary_geometry_inference_figure(T,V,M)
-% PRIMARY inferential display: six musician-cluster task means at 6.4 s/50%.
-X=T(abs(T.Stripe-.18)<1e-10,:);
-if height(X)~=6,warning('Expected six primary task estimates.');return;end
-P=readtable(fullfile(V,'PRIMARY_6p4s_50pct_NETWORK_SIX_TASK_HOLM.csv'));
-f=figure('Visible','off','Color','w','Position',[100 100 1250 680]);
-ax=axes(f,'Position',[.12 .23 .82 .65]);hold(ax,'on');
-y=1:height(X);
-for i=1:height(X)
- plot(ax,[X.CI_Low(i),X.CI_High(i)],[y(i),y(i)],'k-','LineWidth',2);
- plot(ax,X.MeanDeltaCS(i),y(i),'ko','MarkerFaceColor','k','MarkerSize',8);
- if i<=height(P),text(ax,X.CI_High(i)+.01,y(i),sprintf('Holm p=%.3g',P.HolmFWERP(i)),'FontSize',11);end
+function f=stripePanels(S)
+f=figure('Visible','off','Color','w','Position',[100 100 1540 970]);
+tl=tiledlayout(f,2,3,'TileSpacing','loose','Padding','loose');
+v={'MedianMeanDelta','PairedDeltaChange','MedianValidWindowFraction', ...
+    'MedianValidMuMedian','MedianMedianFitR2','MedianMedianFitDecades'};
+ttl={'A. Scaling exponent','B. Neighboring widths','C. MDEA coverage', ...
+    'D. Waiting-time exponent','E. Survival fit','F. Fitted span'};
+yl={'Median \delta','Median relative change in \delta','Fraction of finite estimates', ...
+    'Median accepted \mu','Median survival R^2','Median span (decades)'};
+for i=1:6
+    ax=nexttile(tl);
+    plot(ax,S.StripeWidth,S.(v{i}),'-o','LineWidth',1.8,'Color',[.11 .32 .52]);
+    xline(ax,.18,'--','Color',[.74 .23 .07],'LineWidth',1.6);
+    set(ax,'FontName','Arial','FontSize',13,'Box','off');
+    xlabel(ax,'Stripe width');ylabel(ax,yl{i});title(ax,ttl{i});
+    if i==3,ylim(ax,[0 1.03]);end
+    if i==5,yline(ax,.90,':');end
 end
-xline(ax,0,':','LineWidth',1.5);set(ax,'YTick',y,'YTickLabel',cellstr(X.TaskLabel),'YDir','reverse','FontName','Arial','FontSize',13);
-xlabel(ax,'Mean signed task-minus-Rest Delta CS (95% musician bootstrap CI)');
-title(ax,'Primary geometry: 6.4 s, 50% overlap | 6-task Holm corrected','FontSize',15);
-box(ax,'on');grid(ax,'off');
-base=fullfile(V,'PRIMARY_6p4s_50pct_SIX_TASK_INFERENCE');
-exportgraphics(f,[base '.jpg'],'Resolution',600);
-exportgraphics(f,[base '.pdf'],'ContentType','vector');
-mainPDF=fullfile(M,'FIGURES','MAIN','MAIN_FIGURES.pdf');
-if isfile(mainPDF),exportgraphics(f,mainPDF,'ContentType','vector','Append',true);end
+title(tl,'Stripe-width sensitivity    |    Dashed line at 0.18','FontName','Arial','FontSize',17);
+end
+
+%% Synthetic checks
+
+function Music2_selftest()
+% Check the revised paths on synthetic data in an isolated temporary folder.
+% No participant data or source files are changed. No outputs are published.
+prior=rng;restore=onCleanup(@()rng(prior)); %#ok<NASGU>
+folder=tempname;mkdir(folder);
+discard=onCleanup(@()rmdir(folder,'s')); %#ok<NASGU>
+p=music2_progress(43);clean=onCleanup(p.dispose); %#ok<NASGU>
+p.beginStage('Synthetic checks',4,4);
+[montage,names,edges,I,J,req,codes]=music2_regions();
+assert(isequal(codes,{'T','F','C','P','O'}));
+assert(isequal(edges,{'T-F','T-C','T-P','T-O','F-C','F-P','F-O','C-P','C-O','P-O'}));
+assert(isequal([I' J'],nchoosek(1:5,2)));
+music2_test_window_diagnostics();p.update(1);
+music2_test_slow(false);p.update(2);
+music2_test_task_inference();p.update(3);
+f=music2_scalp_figure(montage,names);close(f);
+d=linspace(-.30,.35,60)';d(7)=NaN;d(41)=-1.9;
+Z=table(repmat(6.4,60,1),repmat(.50,60,1),repelem((1:6)',10), ...
+    repmat(string(edges(:)),6,1),d, ...
+    'VariableNames',{'WindowSeconds','Overlap','Task','Edge','MeanDeltaCS'});
+f=music2_network_figure(Z,[6.4 .50],edges);
+assert(numel(findall(f,'Tag','Music2NetworkNode'))==30);
+assert(numel(findall(f,'Tag','Music2NodeLabel'))==30);
+assert(numel(findall(f,'Tag','Music2EdgeLabel'))==60);
+exportgraphics(f,fullfile(folder,'synthetic_network.pdf'),'ContentType','vector');
 close(f);
+p.update(4);
+% Small .set pair at 128 Hz. Drop a temporal electrode from the task file.
+% The other four ROIs have exactly the required coverage.
+s=RandStream('mt19937ar','Seed',97115);
+for t=0:1
+    labels={};
+    for g=1:5
+        labels=[labels montage{g}(1:req(g)-(g==1 && t==1))]; %#ok<AGROW>
+    end
+    EEG=struct;EEG.srate=128;EEG.chanlocs=struct('labels',labels);
+    EEG.data=single(filter(1,[1 -.70],randn(s,numel(labels),128*(65-6*t)),[],2));
+    save(fullfile(folder,sprintf('D01_B01_T%02d_ICApruned.set',t)),'EEG','-mat');
+end
+files=dir(fullfile(folder,'*.set'));
+[~,order]=sort({files.name});files=files(order);
+cfg=Music2_settings();P=music2_parameters(cfg,false);
+P.SweepWindowSeconds=6.4;P.SweepOverlaps=[.50 .75];
+P.RobustMinShiftSeconds=5;P.RobustNSurrogates=6;
+[results,R,C,raw,plv,spec]=music2_cohort(files,P,folder,p);
+assert(height(R)==40 && height(C)==120 && height(raw)==120 && height(plv)==360 && height(spec)==180);
+assert(nnz(R.ShiftStatus=="ROI below channel threshold")==8);
+assert(all(ismember(R.Edge,edges))&&all(R.Musician==1));
+assert(all(isfinite(R.SignedCS(R.Task==0))));
+p.beginStage('Synthetic file checks',3,3);
+D=fullfile(folder,'FULL_COHORT_ROBUSTNESS');
+music2_audit(files,results,R,P,D);
+U=readtable(fullfile(D,'EDGE_DENOMINATORS_BY_TASK.csv'));
+row=U(U.Task==-1 & U.Overlap==.5,:);
+assert(row.ExpectedEdges==20 && row.ChannelThreshold==4 && row.MatchedRawAndCS==16);
+p.update(1);
+v=readtable(fullfile(D,'PLV_ALL_EDGES_ALL_GEOMETRIES.csv'),'TextType','string');
+assert(isequal(v.Band(1:3),["Theta";"Alpha";"Beta"])&&all(v.Edge(1:3)=="T-F"));
+assert(max(abs(v.PLV(1:3)-results{1}{1}.PLV(1,:)'))<1e-10);
+p.update(2);
+loaded=music2_map(files,@(~,~)error('Checkpoint unexpectedly missed.'),fullfile(D,'CHECKPOINTS'),false,p);
+assert(isequaln(loaded{1}.rows,results{1})&&isequaln(loaded{2}.rows,results{2}));
+p.update(3);
+p.beginStage('Synthetic figure exports',1,1);
+% Exercise all eight figure paths, including a condition with a long CI.
+% This folder is removed at the end of this test.
+V=fullfile(folder,'UNIFIED_PUBLICATION','STATISTICAL_VALIDATION');mkdir(V);
+T=table(["Coordination";"Call-and-response";"Familiar";"Unfamiliar";"Improvisation";"Listening"], ...
+    [16;14;16;16;14;16],(.09:.02:.19)',.02*ones(6,1),[.2;.25;.27;.29;.8;.3],(.01:.01:.06)', ...
+    'VariableNames',{'TaskLabel','NPeople','MeanDeltaCS','CI_Low','CI_High','HolmFWERP'});
+writetable(T,fullfile(V,'PRIMARY_6p4s_50pct_COMPLETE_PRIMARY_RESULTS.csv'));
+P.PaperDPI=90;P.GeneratePaperFigures=true;
+music2_figures(files,results,C,raw,plv,spec,P,folder);
+music2_slow_report(results,P,D,fullfile(folder,'FIGURES','MAIN'));
+for j=1:8
+    assert(isfile(fullfile(folder,'FIGURES','MAIN',sprintf('Fig%02d.pdf',j))));
+end
+p.update(1);
+p.beginStage('Sensitivity analysis and ZIP tests',2,2);
+music2_test_extra();music2_test_revision8(folder);p.update(1);
+music2_test_zip();p.update(2);
+p.finish();
+fprintf('Music2 synthetic checks passed.\n');
 end
 
-function t=final_studentized(x)
-x=x(isfinite(x));
-if numel(x)<8 || std(x)==0,t=0;else,t=mean(x)/(std(x)/sqrt(numel(x)));end
+function music2_test_slow(drawFigure)
+% Deterministic synthetic tests. No EEG files required.
+if nargin<1, drawFigure = false; end
+stream = RandStream('mt19937ar','Seed',459103);
+fs = 512;
+w = round(6.4*fs);
+starts = 1:round(w/2):4*w;
+t = (0:starts(end)+w-2)/fs;
+x = [sin(2*pi*10*t); sin(2*pi*19*t)] + .04*randn(stream,2,numel(t));
+v = ones(numel(starts),2);
+v(1,2) = NaN; v(2,1) = NaN; v(3,:) = NaN;
+u = music2_slow_features(x,starts,w,fs,v);
+assert(isequal(size(u),[numel(starts),4]));
+assert(u(1,1)>u(1,2)+1 && u(2,2)>u(2,1)+1,'Band or channel mask mismatch.');
+assert(all(isnan(u(3,:))) && all(isfinite(u(4:end,:)),'all'));
+% A common amplitude multiplier should add 2*log10(gain) to log power
+% and leave both log-log slopes unchanged.
+b = music2_slow_features(10*x,starts,w,fs,v);
+err = b-u-[2 2 0 0];
+assert(max(abs(err(isfinite(err))))<1e-7,'Slow-feature scaling check failed.');
+% Unmatched or constant entries must not contribute to either paired mean.
+results = cell(6,1);
+q = 0;
+for person = 1:2
+    for task = 0:2
+        q = q+1;
+        a = struct('Dyad',1,'Musician',person,'Task',task,'WindowSeconds',6.4, ...
+            'Overlap',.5,'File',string(sprintf('test_%d_%d',person,task)), ...
+            'Delta',randn(stream,24,5),'Slow',randn(stream,24,4,5));
+        a.Slow(:,1,:) = reshape(a.Delta,24,1,5);
+        if task==1 && person==1
+            a.Slow(1,1,1) = NaN;
+        elseif task==1 && person==2
+            a.Slow(:,1,1) = 0;
+        end
+        results{q} = {[],a};
+    end
+end
+P = struct('WindowSeconds',6.4,'Overlap',.5,'RobustMinSamples',8, ...
+    'PaperDPI',85,'GeneratePaperFigures',drawFigure);
+tmp = tempname;
+mkdir(tmp);
+clean = onCleanup(@() rmdir(tmp,'s')); %#ok<NASGU>
+music2_slow_report(results,P,tmp);
+out = fullfile(tmp,'SLOW_COMPARATORS');
+R = readtable(fullfile(out,'SLOW_RECORDING_EDGES.csv'),'TextType','string');
+j = R.Feature=="AlphaLogPower" & R.Task==1 & R.Edge=="T-F" & R.Musician==1;
+assert(nnz(j)==1 && R.MatchedWindows(j)==23);
+d = results{2}{2}.Delta(2:end,1:2);
+ref = corr(d(:,1),d(:,2),'Type','Spearman');
+assert(abs(ref-R.MatchedCS(j))<1e-10,'CS was not recomputed on the feature mask.');
+C = readtable(fullfile(out,'SLOW_EDGE_TASK_MEANS.csv'),'TextType','string');
+j = C.Feature=="AlphaLogPower" & C.Task==1 & C.Edge=="T-F";
+assert(nnz(j)==1 && C.NMusicians(j)==1,'A constant feature retained an unmatched musician.');
+S = readtable(fullfile(out,'SLOW_EFFECT_PATTERN.csv'),'TextType','string');
+j = S.Feature=="AlphaLogPower";
+assert(S.NMatchedCells(j)==20 && abs(S.Spearman(j)-1)<1e-10, ...
+    'Identical trajectories should yield identical effect patterns.');
+assert(S.NMatchedCells(S.Feature=="PowerAdjustedCS")==0, ...
+    'A perfectly explained trajectory must have undefined partial correlation.');
+if drawFigure, assert(isfile(fullfile(out,'SLOW_COMPARATORS.pdf'))); end
 end
 
-function q=final_holm(p)
-% Holm step-down adjusted p-values; valid for dependent tests when each
-% underlying p-value is valid. NaNs remain NaNs.
-q=nan(size(p));valid=find(isfinite(p)&p>=0&p<=1);
-if isempty(valid),return;end
-[ps,ord]=sort(p(valid));m=numel(ps);
-qa=cummax(ps(:).*(m:-1:1)');qa=min(1,qa);
-q(valid(ord))=qa;
+function music2_test_window_diagnostics()
+% Small deterministic test. Generate no study results and leave no files.
+P = struct('WindowSeconds',6.4,'Overlap',.5,'StripeWidth',.18, ...
+    'ST',.2,'EN',.8,'Rule',1,'IAAFTReplicates',3, ...
+    'IAAFTMaxIterations',5,'IAAFTSeed',915723);
+fs = 512;
+nw = round(P.WindowSeconds*fs);
+starts = 1+(0:3)*round(nw*(1-P.Overlap));
+s = RandStream('mt19937ar','Seed',31291);
+X = filter(1,[1 -.85],randn(s,2,starts(end)+nw-1),[],2);
+X(2,1) = NaN;
+X(2,starts(end):end) = 0;
+d = nan(4,2);
+r = nan(4,2);
+e = zeros(4,2);
+for c = 1:2
+    for w = 1:4
+        x = X(c,starts(w):starts(w)+nw-1);
+        if any(~isfinite(x)) || max(x)==min(x), continue; end
+        [d(w,c),info] = MDEAcorrected(x,P.StripeWidth,P.Rule,P.ST,P.EN,0);
+        r(w,c) = info.R2;
+        e(w,c) = info.NumEvents;
+        assert(e(w,c)==nnz(diff(floor(info.NormalizedData/P.StripeWidth))), ...
+            'Transition counts must exclude the diffusion initialization.');
+        assert(isequal(find(info.FitMask(:))',(8:31)), 'Unexpected primary lag indices.');
+    end
+end
+args = {X,["FT7","FT8"],starts,nw,fs,d,r,e};
+tail = {1,'demo.set',0,1};
+T = music2_window_diagnostics(args{:},P,tail{:});
+U = music2_window_diagnostics(args{:},P,tail{:});
+assert(isequaln(T,U) && height(T)==8,'Unexpected IAAFT or window reproducibility.');
+ok = T.ValidInput;
+assert(nnz(ok)==6 && all(isnan(T.Transitions(~ok))) && all(T.NFiniteIAAFT(ok)==3));
+assert(all(T.NWithinTolerance(ok)+T.NFixedAboveTolerance(ok)+T.NAtLimitAboveTolerance(ok)==3));
+assert(all(T.MaxSpectrumError(ok)>=0 & T.MaxSpectrumError(ok)<1));
+out = tempname;
+mkdir(out);
+cleanup = onCleanup(@()rmdir(out,'s')); %#ok<NASGU>
+U.File(:) = "demo2.set";
+music2_write_window_diagnostics({{T,[],[],[],[]},[],U},P,out);
+D = fullfile(out,'MDEA_WINDOW_DIAGNOSTICS');
+A = readtable(fullfile(D,'CHANNEL_WINDOWS.csv'));
+S = readtable(fullfile(D,'SERIES_SPREAD.csv'));
+G = readtable(fullfile(D,'LAG_GRID.csv'));
+assert(height(A)==16 && height(S)==6 && height(G)==39);
+W = readtable(fullfile(D,'WINDOW_SUMMARY.csv'));
+assert(abs(W.MedianObservedDelta(1)-median(A.ObservedDelta,'omitnan'))<1e-10, ...
+    'The primary median must pool individual channel windows.');
+assert(G.LagSamples(8)==4 && G.LagSamples(31)==284);
+assert(all(S.NMatched(string(S.Level)=="ROI")==4));
+v = mean(var(T.IAAFTDelta(1:4,:),0,2))/var(d(:,1));
+j = find(string(S.Series)=="FT7",1);
+assert(abs(S.WithinVarianceRatio(j)-v)<1e-8*max(1,v));
+P.IAAFTReplicates = 0;
+U = music2_window_diagnostics(args{:},P,tail{:});
+assert(all(U.NFiniteIAAFT==0) && isequaln(U.Transitions,T.Transitions));
+music2_write_window_diagnostics({U},P,out);
+S = readtable(fullfile(D,'SERIES_SPREAD.csv'));
+assert(all(S.NMatched==0));
 end
 
-function q=final_bh(p)
-q=nan(size(p));valid=find(isfinite(p)&p>=0&p<=1);if isempty(valid),return;end
-[ps,ord]=sort(p(valid));m=numel(ps);
-qs=flipud(cummin(flipud(ps(:).*m./(1:m)')));qs=min(1,qs);
-q(valid(ord))=qs;
+function music2_test_task_inference()
+% Synthetic regression check, independent of EEG inputs and graphics.
+prior = rng;
+restore = onCleanup(@()rng(prior)); %#ok<NASGU>
+V = tempname;
+mkdir(V);
+discard = onCleanup(@()rmdir(V,'s')); %#ok<NASGU>
+names = {'Coordination','Call-and-response','Familiar','Unfamiliar','Improvisation','Listening'};
+edges = ["T-F";"T-C";"T-P";"T-O";"F-C";"F-P";"F-O";"C-P";"C-O";"P-O"];
+[p,t,e] = ndgrid(1:10,1:6,1:10);
+p = p(:); t = t(:); e = e(:);
+d = p/128+t/32+e/64;
+d(p==3 & t==3 & e==10) = NaN; % Unequal edge coverage in an observed task.
+a = table(compose("P%02d",p),t,edges(e),d, ...
+    'VariableNames',{'PersonID','Task','Edge','DeltaCS'});
+a((p==1 & t==2) | (p==2 & t==5),:) = [];
+rng(260924,'twister');
+[T,E,people] = music2_task_inference(a,V,names);
+after = rng;
+assert(isequal(T.NPeople,[10;9;10;10;9;10]) && people(3)=="P03");
+assert(T.MinEdges(3)==9 && T.MedianEdges(3)==10 && T.NComplete10(3)==9);
+assert(abs(E(3,3)-(3/128+3/32+5/64))<1e-12);
+assert(all(T.CI_Low<T.MeanDeltaCS & T.MeanDeltaCS<T.CI_High));
+assert(all(T.CIMethod=="BCa"));
+S = readtable(fullfile(V,'PRIMARY_TEN_EDGE_SENSITIVITY.csv'));
+assert(S.CompleteMinusAvailable(3)>0 && S.CompleteMinusAvailable(1)==0);
+
+% Recreate the old bootstrap, including the next RNG state. Verify the BCa
+% formula independently with explicit leave-one-out means for a skewed task.
+rng(260924,'twister');
+for j=1:6
+    x = E(isfinite(E(:,j)),j);
+    m = numel(x);
+    b = zeros(5000,1);
+    for h=1:5000
+        b(h) = mean(x(randi(m,m,1)));
+    end
+    pct = prctile(b,[2.5 97.5]);
+    assert(abs(T.Percentile_Low(j)-pct(1))<1e-12 && abs(T.Percentile_High(j)-pct(2))<1e-12);
+    if j==3
+        jack = zeros(m,1);
+        for i=1:m, jack(i)=mean(x((1:m)~=i)); end
+        v = mean(jack)-jack;
+        acc = sum(v.^3)/(6*sum(v.^2)^1.5);
+        assert(abs(T.Acceleration(j)-acc)<1e-12);
+        tol = 32*eps(max(1,norm(x,Inf)));
+        offset = b-mean(x);
+        z0 = norminv(mean(double(offset < -tol)+.5*double(abs(offset)<=tol)));
+        w = z0+norminv([.025 .975]);
+        bounds = prctile(b,100*normcdf(z0+w./(1-acc*w)));
+        assert(max(abs([T.CI_Low(j),T.CI_High(j)]-bounds))<1e-10);
+    end
+end
+current = rng;
+assert(isequal(after,current),'Bootstrap changed the expected primary random stream.');
+assert(height(T)==6 && isequal(T.Task,(1:6)') && isequal(T.TaskLabel,string(names(:))));
+assert(height(S)==6 && isequal(S.NPeople,T.NPeople));
+
+% Check constant effects and a condition with too few observed musicians.
+a.DeltaCS(:) = 0.1;
+a(a.Task==2 & ismember(a.PersonID,["P02","P03"]),:) = [];
+rng(260924,'twister');
+T = music2_task_inference(a,V,names);
+assert(T.NPeople(2)==7 && T.CIMethod(2)=="N below 8");
+assert(isnan(T.CI_Low(2)) && T.CIMethod(1)=="Degenerate");
 end
 
-function final_fdr_figure(C,V)
-f=figure('Visible','off','Color','w','Position',[100 100 1300 800]);
-vals=[sum(C.QwithinEdge<.05),sum(C.GlobalBH<.05),sum(C.GlobalBY<.05)];
-bar(vals);set(gca,'XTickLabel',{'Within-edge BH','Global BH','Global BY'},'FontSize',14);
-ylabel('Significant contrasts (out of 540)','FontSize',16);
-title('Multiple-comparison sensitivity across all edge/task/geometry tests','FontSize',17);
-final_save_figure(f,V,'S07_GLOBAL_MULTIPLICITY');close(f);
+%% Optional reliability analysis for two scaling series
+
+function R = CS_reliability_test_scaling_series_Strength(X, Y, PLOT, varargin)
+% Korosh Mahmoodi
+% CS reliability test for two local scaling-exponent time series X and Y.
+%
+% PURPOSE
+%   Given two scaling time series, e.g. MDEA delta_X(t) and delta_Y(t),
+%   test whether their Complexity Synchronization (CS = correlation) is
+%   reliable after accounting for overlap-induced autocorrelation.
+%
+% MAIN OUTPUTS
+%   R.CS                 observed Pearson correlation between X and Y
+%   R.N                  number of delta points
+%   R.ac1_X, R.ac1_Y     lag-1 autocorrelation of X and Y
+%   R.tau_X, R.tau_Y     integrated autocorrelation time estimates
+%   R.Neff_lag1          effective N using lag-1 correction
+%   R.Neff_int           effective N using integrated autocorrelation time
+%   R.p_naive            ordinary p-value assuming independent samples
+%   R.p_eff_lag1         p-value using lag-1 effective N
+%   R.p_eff_int          p-value using integrated-autocorrelation effective N
+%   R.p_circshift        surrogate p-value from circular shifts
+%   R.p_phase            surrogate p-value from phase-randomized surrogates
+%   R.CI_block           moving block bootstrap CI for CS
+%   R.reliable           final YES/NO decision
+%   R.reasons            reasons for the decision
+%
+% USAGE
+%   R = Music2('reliability', deltaX, deltaY, 1);  % plot
+%   R = Music2('reliability', deltaX, deltaY, 0);  % no plot
+%
+
+% PLOT input
+%   PLOT = 1 creates diagnostic plots.
+%   PLOT = 0 suppresses diagnostic plots.
+%   If omitted or empty, PLOT defaults to 1.
+% OPTIONAL NAME-VALUE PARAMETERS
+%   'Alpha'        default 0.05     significance level
+%   'NSurr'        default 2000     number of surrogates
+%   'NBoot'        default 2000     number of block bootstrap samples
+%   'MinNeff'      default 20       minimum acceptable effective sample size
+%   'BlockLength'  default []       if empty, estimated from autocorrelation
+%   'MaxLag'       default []       if empty, floor(N/4)
+%   'Verbose'      default PLOT     print summary only when PLOT = 1
+%   'Strength'     default 5        reliability level from 1 to 5
+%   'ReliabilityStrength' []         alias for Strength
+%
+% NOTES
+%   This code does NOT need Statistics Toolbox.
+%   It is intended for short scaling series, N ~ 100 to 200.
+
+%% ---------------- Parse inputs ----------------
+if nargin < 3 || isempty(PLOT)
+    PLOT = 1;
+end
+PLOT = logical(PLOT);
+
+p = inputParser;
+p.addParameter('Alpha', 0.05, @(z) isnumeric(z) && isscalar(z));
+p.addParameter('NSurr', 2000, @(z) isnumeric(z) && isscalar(z));
+p.addParameter('NBoot', 2000, @(z) isnumeric(z) && isscalar(z));
+p.addParameter('MinNeff', 20, @(z) isnumeric(z) && isscalar(z));
+p.addParameter('BlockLength', [], @(z) isempty(z) || (isnumeric(z) && isscalar(z)));
+p.addParameter('MaxLag', [], @(z) isempty(z) || (isnumeric(z) && isscalar(z)));
+p.addParameter('Verbose', PLOT, @(z) islogical(z) || isnumeric(z));
+p.addParameter('Strength', 5, @(z) isnumeric(z) && isscalar(z));
+p.addParameter('ReliabilityStrength', [], @(z) isempty(z) || (isnumeric(z) && isscalar(z)));
+p.parse(varargin{:});
+opt = p.Results;
+
+% ReliabilityStrength is accepted as an alias so older code can call:
+%   'ReliabilityStrength', Strength
+if ~isempty(opt.ReliabilityStrength)
+    opt.Strength = opt.ReliabilityStrength;
+end
+opt.Strength = round(opt.Strength);
+opt.Strength = max(1, min(5, opt.Strength));
+
+StrengthNames = {'Exploratory','Weak','Moderate','Strong','VeryStrict'};
+StrengthName = StrengthNames{opt.Strength};
+
+% If PLOT = 0, suppress all command-window output too.
+% This overrides any 'Verbose' value passed in varargin.
+if ~PLOT
+    opt.Verbose = false;
 end
 
-function final_ci_figure(T,V)
-f=figure('Visible','off','Color','w','Position',[100 100 1450 850]);
-for i=1:3
- ax=subplot(1,3,i);stripeVals=[.15 .18 .20];z=T(abs(T.Stripe-stripeVals(i))<1e-10,:);
- errorbar(ax,1:height(z),z.MeanDeltaCS,z.MeanDeltaCS-z.CI_Low,z.CI_High-z.MeanDeltaCS,'o-');
- yline(ax,0,'k:');xticks(ax,1:6);xticklabels(ax,{'Coord','C&R','Fam','Unfam','Imp','Listen'});
- xtickangle(ax,45);title(ax,sprintf('Stripe %.2f',stripeVals(i)));
- ylabel(ax,'Participant-mean signed Delta CS');
-end
-final_save_figure(f,V,'S08_CLUSTERED_STRIPE_CI');close(f);
+X = X(:);
+Y = Y(:);
+ok = isfinite(X) & isfinite(Y);
+X = X(ok);
+Y = Y(ok);
+
+N = numel(X);
+if N < 10
+    error('Too few valid points. Need at least about 10 delta points.');
 end
 
-function final_save_figure(f,V,name)
-set(f,'Color','w','Renderer','painters');
-axs=findall(f,'Type','axes');
-for k=1:numel(axs)
- axs(k).FontSize=14;
- try,axs(k).XLabel.FontSize=16;end
- try,axs(k).YLabel.FontSize=16;end
- try,axs(k).Title.FontSize=17;end
+% Demeaned versions for autocorrelation/surrogates
+X0 = X - mean(X);
+Y0 = Y - mean(Y);
+
+if std(X0) == 0 || std(Y0) == 0
+    error('One of the scaling time series has zero variance. CS is undefined.');
 end
-exportgraphics(f,fullfile(V,[name '.pdf']),'ContentType','vector');
-exportgraphics(f,fullfile(V,[name '.jpg']),'Resolution',600);
-savefig(f,fullfile(V,[name '.fig']));
+
+if isempty(opt.MaxLag)
+    maxLag = max(1, floor(N/4));
+else
+    maxLag = min(opt.MaxLag, N-2);
 end
+
+%% ---------------- Observed CS and ordinary p-value ----------------
+CS = localCorr(X, Y);
+p_naive = localCorrP_fromN(CS, N);
+
+%% ---------------- Autocorrelation and effective sample size ----------------
+ac1_X = localLagCorr(X, 1);
+ac1_Y = localLagCorr(Y, 1);
+
+% Conservative lag-1 correction for correlation between two autocorrelated series
+prod_ac = ac1_X * ac1_Y;
+Neff_lag1 = N * (1 - prod_ac) / max(eps, (1 + prod_ac));
+Neff_lag1 = max(3, min(N, Neff_lag1));
+p_eff_lag1 = localCorrP_fromN(CS, Neff_lag1);
+
+% Integrated autocorrelation time correction
+[acf_X, tau_X] = localIntegratedAutocorr(X, maxLag);
+[acf_Y, tau_Y] = localIntegratedAutocorr(Y, maxLag);
+% For cross-correlation, use the larger tau as a conservative correction.
+tau_pair = max([tau_X, tau_Y, 1]);
+Neff_int = N / tau_pair;
+Neff_int = max(3, min(N, Neff_int));
+p_eff_int = localCorrP_fromN(CS, Neff_int);
+
+%% ---------------- Choose block length ----------------
+if isempty(opt.BlockLength)
+    blockLength = max(3, ceil(2 * tau_pair));
+    blockLength = min(blockLength, max(3, floor(N/3)));
+else
+    blockLength = max(2, round(opt.BlockLength));
+    blockLength = min(blockLength, max(2, floor(N/2)));
+end
+
+%% ---------------- Circular-shift surrogates ----------------
+% Preserves each time series exactly, including autocorrelation, but destroys
+% zero-lag alignment by random circular shifts.
+CS_circ = nan(opt.NSurr,1);
+for b = 1:opt.NSurr
+    shift = randi([1, N-1]);
+    Ys = circshift(Y, shift);
+    CS_circ(b) = localCorr(X, Ys);
+end
+p_circ = (1 + sum(abs(CS_circ) >= abs(CS))) / (opt.NSurr + 1);
+
+%% ---------------- Phase-randomized surrogates ----------------
+% Preserves approximate power spectrum/autocorrelation and destroys coupling.
+CS_phase = nan(opt.NSurr,1);
+for b = 1:opt.NSurr
+    Xs = localPhaseRandomize(X0) + mean(X);
+    Ys = localPhaseRandomize(Y0) + mean(Y);
+    CS_phase(b) = localCorr(Xs, Ys);
+end
+p_phase = (1 + sum(abs(CS_phase) >= abs(CS))) / (opt.NSurr + 1);
+
+%% ---------------- Moving block bootstrap confidence interval ----------------
+CS_boot = nan(opt.NBoot,1);
+for b = 1:opt.NBoot
+    idx = localCircularBlockIndices(N, blockLength);
+    CS_boot(b) = localCorr(X(idx), Y(idx));
+end
+CI_block = localPercentile(CS_boot, [2.5 97.5]);
+
+%% ---------------- Decision rules with 5 reliability strengths ----------------
+% The individual tests are:
+%   passNeff  : enough effective samples after integrated autocorrelation correction
+%   passP     : corrected p-value based on integrated-autocorrelation Neff
+%   passCirc  : circular-shift surrogate test, preserving each series and overlap structure
+%   passPhase : phase-randomized surrogate test, preserving approximate spectrum/autocorrelation
+%   passCI    : moving-block bootstrap confidence interval does not include zero
+%   passAbsCS : exploratory effect-size screen, |CS| >= 0.25
+%
+% ReliabilityStrength / Strength levels:
+%   1 = Exploratory : |CS| >= 0.25 OR corrected p-value passes
+%   2 = Weak        : Neff passes AND (corrected p-value OR bootstrap CI passes)
+%   3 = Moderate    : Neff passes AND corrected p-value passes AND
+%                     (circular-shift surrogate OR bootstrap CI passes)
+%   4 = Strong      : Neff passes AND corrected p-value passes AND
+%                     circular-shift surrogate passes AND bootstrap CI passes
+%   5 = VeryStrict  : Neff passes AND corrected p-value passes AND
+%                     circular-shift surrogate passes AND phase surrogate passes AND
+%                     bootstrap CI passes
+
+reasons = {};
+
+passNeff  = Neff_int >= opt.MinNeff;
+passP     = p_eff_int < opt.Alpha;
+passCirc  = p_circ < opt.Alpha;
+passPhase = p_phase < opt.Alpha;
+passCI    = ~(CI_block(1) <= 0 && CI_block(2) >= 0);
+passAbsCS = abs(CS) >= 0.25;
+
+switch opt.Strength
+    case 1
+        reliable = passAbsCS || passP;
+        ruleText = 'Strength 1 Exploratory: |CS| >= 0.25 OR corrected p-value passes.';
+
+    case 2
+        reliable = passNeff && (passP || passCI);
+        ruleText = 'Strength 2 Weak: Neff passes AND (corrected p-value OR bootstrap CI passes).';
+
+    case 3
+        reliable = passNeff && passP && (passCirc || passCI);
+        ruleText = 'Strength 3 Moderate: Neff passes AND corrected p-value passes AND (circular-shift surrogate OR bootstrap CI passes).';
+
+    case 4
+        reliable = passNeff && passP && passCirc && passCI;
+        ruleText = 'Strength 4 Strong: Neff passes AND corrected p-value passes AND circular-shift surrogate passes AND bootstrap CI passes.';
+
+    case 5
+        reliable = passNeff && passP && passCirc && passPhase && passCI;
+        ruleText = 'Strength 5 VeryStrict: Neff passes AND corrected p-value passes AND circular-shift surrogate passes AND phase surrogate passes AND bootstrap CI passes.';
+end
+
+reasons{end+1} = sprintf('Reliability level = %d (%s). %s', opt.Strength, StrengthName, ruleText);
+
+if passNeff
+    reasons{end+1} = sprintf('PASS: integrated-autocorrelation effective N = %.1f >= %.1f.', Neff_int, opt.MinNeff);
+else
+    reasons{end+1} = sprintf('FAIL: integrated-autocorrelation effective N = %.1f < %.1f.', Neff_int, opt.MinNeff);
+end
+
+if passP
+    reasons{end+1} = sprintf('PASS: corrected p-value = %.4g < %.3g.', p_eff_int, opt.Alpha);
+else
+    reasons{end+1} = sprintf('FAIL: corrected p-value = %.4g >= %.3g.', p_eff_int, opt.Alpha);
+end
+
+if passCirc
+    reasons{end+1} = sprintf('PASS: circular-shift surrogate p = %.4g < %.3g.', p_circ, opt.Alpha);
+else
+    reasons{end+1} = sprintf('FAIL: circular-shift surrogate p = %.4g >= %.3g.', p_circ, opt.Alpha);
+end
+
+if passPhase
+    reasons{end+1} = sprintf('PASS: phase-randomized surrogate p = %.4g < %.3g.', p_phase, opt.Alpha);
+else
+    reasons{end+1} = sprintf('FAIL: phase-randomized surrogate p = %.4g >= %.3g.', p_phase, opt.Alpha);
+end
+
+if passCI
+    reasons{end+1} = sprintf('PASS: block-bootstrap CI does not include zero: [%.3f, %.3f].', CI_block(1), CI_block(2));
+else
+    reasons{end+1} = sprintf('FAIL: block-bootstrap CI includes zero: [%.3f, %.3f].', CI_block(1), CI_block(2));
+end
+
+if passAbsCS
+    reasons{end+1} = sprintf('PASS: exploratory effect-size screen |CS| = %.3f >= 0.25.', abs(CS));
+else
+    reasons{end+1} = sprintf('FAIL: exploratory effect-size screen |CS| = %.3f < 0.25.', abs(CS));
+end
+
+%% ---------------- Store output ----------------
+R = struct;
+R.CS = CS;
+R.N = N;
+R.ac1_X = ac1_X;
+R.ac1_Y = ac1_Y;
+R.acf_X = acf_X;
+R.acf_Y = acf_Y;
+R.tau_X = tau_X;
+R.tau_Y = tau_Y;
+R.tau_pair = tau_pair;
+R.Neff_lag1 = Neff_lag1;
+R.Neff_int = Neff_int;
+R.p_naive = p_naive;
+R.p_eff_lag1 = p_eff_lag1;
+R.p_eff_int = p_eff_int;
+R.NSurr = opt.NSurr;
+R.NBoot = opt.NBoot;
+R.CS_circ = CS_circ;
+R.CS_phase = CS_phase;
+R.p_circshift = p_circ;
+R.p_phase = p_phase;
+R.blockLength = blockLength;
+R.CS_boot = CS_boot;
+R.CI_block = CI_block;
+R.alpha = opt.Alpha;
+R.MinNeff = opt.MinNeff;
+R.Strength = opt.Strength;
+R.ReliabilityStrength = opt.Strength;
+R.StrengthName = StrengthName;
+R.passNeff = passNeff;
+R.passP = passP;
+R.passCirc = passCirc;
+R.passPhase = passPhase;
+R.passCI = passCI;
+R.passAbsCS = passAbsCS;
+R.reliable = reliable;
+R.reasons = reasons;
+
+%% ---------------- Print summary ----------------
+if opt.Verbose
+    fprintf('\n============================================================\n');
+    fprintf('CS RELIABILITY TEST FOR TWO SCALING TIME SERIES\n');
+    fprintf('============================================================\n');
+    fprintf('N delta points                 : %d\n', N);
+    fprintf('Reliability strength           : %d (%s)\n', opt.Strength, StrengthName);
+    fprintf('Observed CS                    : %.4f\n', CS);
+    fprintf('Lag-1 AC X, Y                  : %.4f, %.4f\n', ac1_X, ac1_Y);
+    fprintf('Integrated tau X, Y            : %.2f, %.2f\n', tau_X, tau_Y);
+    fprintf('Effective N, lag-1 correction  : %.2f\n', Neff_lag1);
+    fprintf('Effective N, integrated AC     : %.2f\n', Neff_int);
+    fprintf('p naive                        : %.4g\n', p_naive);
+    fprintf('p effective lag-1              : %.4g\n', p_eff_lag1);
+    fprintf('p effective integrated AC      : %.4g\n', p_eff_int);
+    fprintf('p circular-shift surrogate     : %.4g\n', p_circ);
+    fprintf('p phase-randomized surrogate   : %.4g\n', p_phase);
+    fprintf('Block length used              : %d\n', blockLength);
+    fprintf('Block-bootstrap 95%% CI         : [%.4f, %.4f]\n', CI_block(1), CI_block(2));
+    fprintf('------------------------------------------------------------\n');
+    if reliable
+        fprintf('FINAL DECISION: RELIABLE CS\n');
+    else
+        fprintf('FINAL DECISION: NOT RELIABLE / USE CAUTION\n');
+    end
+    fprintf('------------------------------------------------------------\n');
+    for i = 1:numel(reasons)
+        fprintf('%s\n', reasons{i});
+    end
+    fprintf('============================================================\n\n');
+end
+
+%% ---------------- Plot diagnostics ----------------
+if PLOT
+    figure('Color','w','Position',[100 100 1200 720]);
+    tiledlayout(2,3,'Padding','compact','TileSpacing','compact');
+
+    nexttile; hold on; box on;
+    plot(X,'-','LineWidth',1.3);
+    plot(Y,'-','LineWidth',1.3);
+    xlabel('Window index'); ylabel('\delta(t)');
+    title(sprintf('Scaling series, CS = %.3f', CS));
+    legend('X','Y','Location','best'); grid on;
+
+    nexttile; hold on; box on;
+    lags = 0:numel(acf_X)-1;
+    plot(lags, acf_X, '-o', 'LineWidth',1.2);
+    plot(lags, acf_Y, '-o', 'LineWidth',1.2);
+    xlabel('Lag'); ylabel('Autocorrelation');
+    title(sprintf('ACF: N_{eff}=%.1f', Neff_int));
+    legend('X','Y','Location','best'); grid on;
+
+    nexttile; hold on; box on;
+    histogram(CS_circ, 40, 'Normalization','pdf');
+    xline(CS, 'r', 'LineWidth',2);
+    xline(-CS, 'r--', 'LineWidth',1.5);
+    xlabel('Surrogate CS'); ylabel('Density');
+    title(sprintf('Circular-shift null, p=%.3g', p_circ)); grid on;
+
+    nexttile; hold on; box on;
+    histogram(CS_phase, 40, 'Normalization','pdf');
+    xline(CS, 'r', 'LineWidth',2);
+    xline(-CS, 'r--', 'LineWidth',1.5);
+    xlabel('Surrogate CS'); ylabel('Density');
+    title(sprintf('Phase-randomized null, p=%.3g', p_phase)); grid on;
+
+    nexttile; hold on; box on;
+    histogram(CS_boot, 40, 'Normalization','pdf');
+    xline(CS, 'r', 'LineWidth',2);
+    xline(CI_block(1), 'k--', 'LineWidth',1.5);
+    xline(CI_block(2), 'k--', 'LineWidth',1.5);
+    xlabel('Bootstrap CS'); ylabel('Density');
+    title(sprintf('Block bootstrap CI [%.2f, %.2f]', CI_block(1), CI_block(2))); grid on;
+
+    nexttile; axis off;
+    if reliable
+        decisionText = 'FINAL: RELIABLE CS';
+    else
+        decisionText = 'FINAL: NOT RELIABLE / CAUTION';
+    end
+    txt = sprintf(['%s\n\n' ...
+        'Strength = %d (%s)\nN = %d\nCS = %.3f\nN_eff = %.1f\n' ...
+        'p_eff = %.3g\np_circ = %.3g\np_phase = %.3g\n' ...
+        'CI = [%.3f, %.3f]\n\n%s'], ...
+        decisionText, opt.Strength, StrengthName, N, CS, Neff_int, p_eff_int, p_circ, p_phase, ...
+        CI_block(1), CI_block(2), strjoin(reasons, '\n'));
+    text(0.02,0.98,txt,'Units','normalized','VerticalAlignment','top', ...
+        'FontName','Arial','FontSize',11,'Interpreter','none');
+end
+
+end
+
+%% ========================================================================
+% LOCAL FUNCTIONS
+% ========================================================================
+function r = localCorr(x,y)
+    x = x(:); y = y(:);
+    ok = isfinite(x) & isfinite(y);
+    x = x(ok); y = y(ok);
+    if numel(x) < 3 || std(x)==0 || std(y)==0
+        r = NaN; return;
+    end
+    x = x - mean(x);
+    y = y - mean(y);
+    r = sum(x.*y) / sqrt(sum(x.^2)*sum(y.^2));
+end
+
+function p = localCorrP_fromN(r, nEff)
+    if ~isfinite(r) || ~isfinite(nEff) || nEff < 3
+        p = NaN; return;
+    end
+    nEff = max(3, nEff);
+    df = nEff - 2;
+    if abs(r) >= 1
+        p = 0;
+    else
+        tval = abs(r) * sqrt(df / max(eps, 1-r^2));
+        % Two-tailed p-value for t distribution using betainc.
+        p = betainc(df/(df + tval^2), df/2, 0.5);
+    end
+end
+
+function ac = localLagCorr(x, lag)
+    x = x(:);
+    if numel(x) <= lag+2
+        ac = NaN; return;
+    end
+    ac = localCorr(x(1:end-lag), x(1+lag:end));
+end
+
+function [acf, tau] = localIntegratedAutocorr(x, maxLag)
+    x = x(:);
+    x = x(isfinite(x));
+    N = numel(x);
+    maxLag = min(maxLag, N-2);
+    acf = nan(maxLag+1,1);
+    acf(1) = 1;
+    for k = 1:maxLag
+        acf(k+1) = localLagCorr(x,k);
+    end
+
+    % Initial positive sequence: sum until autocorrelation becomes <= 0.
+    s = 0;
+    for k = 1:maxLag
+        if ~isfinite(acf(k+1)) || acf(k+1) <= 0
+            break;
+        end
+        s = s + acf(k+1);
+    end
+    tau = 1 + 2*s;
+    tau = max(1, tau);
+end
+
+function xs = localPhaseRandomize(x)
+    x = x(:);
+    N = numel(x);
+    Xf = fft(x);
+    Yf = Xf;
+
+    if mod(N,2)==0
+        pos = 2:(N/2);
+        nyq = N/2 + 1;
+        phases = 2*pi*rand(numel(pos),1);
+        Yf(pos) = abs(Xf(pos)) .* exp(1i*phases);
+        Yf(N-pos+2) = conj(Yf(pos));
+        Yf(nyq) = Xf(nyq); % Nyquist unchanged
+    else
+        pos = 2:((N+1)/2);
+        phases = 2*pi*rand(numel(pos),1);
+        Yf(pos) = abs(Xf(pos)) .* exp(1i*phases);
+        Yf(N-pos+2) = conj(Yf(pos));
+    end
+    Yf(1) = Xf(1); % mean component unchanged
+    xs = real(ifft(Yf));
+end
+
+function idx = localCircularBlockIndices(N, blockLength)
+    idx = zeros(N,1);
+    pos = 1;
+    while pos <= N
+        startIdx = randi(N);
+        block = mod((startIdx:startIdx+blockLength-1)-1, N) + 1;
+        take = min(blockLength, N-pos+1);
+        idx(pos:pos+take-1) = block(1:take);
+        pos = pos + take;
+    end
+end
+
+function q = localPercentile(x, pct)
+    x = sort(x(isfinite(x)));
+    if isempty(x)
+        q = [NaN NaN]; return;
+    end
+    q = nan(size(pct));
+    N = numel(x);
+    for i = 1:numel(pct)
+        pos = 1 + (N-1) * pct(i)/100;
+        lo = floor(pos); hi = ceil(pos);
+        if lo == hi
+            q(i) = x(lo);
+        else
+            q(i) = x(lo) + (pos-lo)*(x(hi)-x(lo));
+        end
+    end
+end
+
+%% Eighth revision. Tables and exploratory checks against Rest
+
+function [folder,archive]=music2_tables_only(source)
+% Use private, full-precision channel and edge CSVs from one run. No EEG,
+% figure files, old .mat checkpoints or executable input files are loaded.
+assert((ischar(source) || (isstring(source) && isscalar(source))) && isfolder(source), ...
+    'Pass the extracted run folder containing FULL_COHORT_ROBUSTNESS.');
+[ok,info]=fileattrib(char(source));
+assert(ok && isscalar(info) && info.directory,'Select exactly one completed run folder.');
+source=info.Name;
+csv=fullfile(source,'FULL_COHORT_ROBUSTNESS','MDEA_WINDOW_DIAGNOSTICS','CHANNEL_WINDOWS.csv');
+assert(isfile(csv),'Missing CHANNEL_WINDOWS.csv. Select the run root, not the Overleaf project.');
+P=music2_parameters(Music2_settings(),false);
+opt=detectImportOptions(csv,'Delimiter',',','VariableNamingRule','preserve');
+assert(nnz(startsWith(opt.VariableNames,'IAAFTDelta_'))==8, ...
+    'Table S1 of the eighth revision needs eight IAAFT replicates per channel-window.');
+P.IAAFTReplicates=8;
+folder=fullfile(fileparts(source),['Music2_tables_' datestr(now,'yyyymmdd_HHMMSS_FFF')]);
+assert(~isfolder(folder),'Output folder already exists. Try again.');
+mkdir(folder);
+bar=music2_progress(10);
+clean=onCleanup(bar.dispose); %#ok<NASGU>
+bar.beginStage('Rebuilding manuscript tables from saved windows',7,7);
+music2_extra_checks(source,P,bar,folder,folder);
+bar.beginStage('Compressing and verifying tables',3,3);
+archive=music2_zip_results(folder,bar);
+bar.finish();
+fprintf('Tables and numerical checks   %s\nVerified results ZIP   %s\n',folder,archive);
+end
+
+function [rho,early,late,k]=music2_rate_halves(d,r,starts,width,minN)
+% d and r have two columns in chronological window order. The two nuisance
+% regressors are the two regional rates, without power or cross-recording fits.
+rho=NaN;early=NaN;late=NaN;
+n=size(d,1); k=floor((n-1)/2);
+assert(isequal(size(d),size(r),[n 2]) && numel(starts)==n && all(diff(starts)>0), ...
+    'Invalid window order or mismatched regional trajectories.');
+if k>=minN
+    assert(starts(k)+width-1 < starts(n-k+1), ...
+        'The early and late windows would share EEG samples.');
+    % Split before filtering: a missing estimate cannot shift the boundary.
+    ix=[(1:k)' (n-k+1:n)'];
+    v=nan(1,2);
+    for j=1:2
+        z=d(ix(:,j),:);
+        z=z(all(isfinite(z),2),:);
+        if size(z,1)>=minN,v(j)=music2_sweep_spearman(z(:,1),z(:,2));end
+    end
+    early=v(1);late=v(2);
+end
+z=[d r]; z=z(all(isfinite(z),2),:);
+if size(z,1)<minN,return;end
+z=tiedrank(z);
+B=[ones(size(z,1),1),z(:,3:4)];
+if rank(B)<3,return;end
+u=z(:,1:2)-B*(B\z(:,1:2));
+if any(vecnorm(u)<=1e-10*vecnorm(z(:,1:2))),return;end
+rho=slowRho(u);
+end
+
+function [L,rate,counts]=music2_matched_levels(E,H,T,slow,QC)
+% Pair the same edge and musician before averaging. Use the full signed CS,
+% never its magnitude. All three views use identical support in this study.
+assert(isequal(size(H),[height(E) 4]) && all(isfinite(H(:))), ...
+    'Incomplete rate or half-recording estimates. Check the primary window support.');
+assert(all(E.NWindows==E.PairedWindows) && all(H(:,4)==floor((E.NWindows-1)/2)), ...
+    'Missing primary windows or an invalid within-recording split.');
+key=E.PersonID+"|"+E.Edge;
+assert(numel(unique(key+"|"+string(E.Task)))==height(E),'Duplicate musician/task/edge.');
+base=find(E.Task==0);
+a=find(E.Task>0);
+[paired,idx]=ismember(key(a),key(base));
+assert(all(paired),'Missing Rest edge for an observed task edge.');
+b=base(idx);
+values=[E.SignedCS H(:,1:3)];
+A=E(a,{'Task','PersonID','Edge'});
+rate=music2_extra_family(A,values(a,2)-values(b,2),"Regional crossing rates",T.TaskLabel,0);
+L=table(T.Task,T.TaskLabel,T.NPeople,'VariableNames',{'Task','Condition','N'});
+metrics=["Original","RateAdjusted","Early","Late"];
+for j=1:numel(metrics)
+    q=nan(6,3);
+    for t=1:6
+        rows=E.Task(a)==t;
+        [~,~,id]=unique(E.PersonID(a(rows)));
+        rest=accumarray(id,values(b(rows),j),[],@mean);
+        task=accumarray(id,values(a(rows),j),[],@mean);
+        assert(numel(rest)==T.NPeople(t) && numel(rest)>0,'Unmatched participants in task %d.',t);
+        q(t,:)=[mean(rest),mean(task),mean(task-rest)];
+    end
+    L.(char(metrics(j)+"Rest"))=q(:,1);
+    L.(char(metrics(j)+"Task"))=q(:,2);
+    L.(char(metrics(j)+"Change"))=q(:,3);
+end
+assert(all(abs(L.OriginalChange-T.MeanDeltaCS)<1e-8) && ...
+    all(abs(L.RateAdjustedChange-rate.MeanDeltaCS)<1e-10),'Inconsistent musician-level means.');
+d=sortrows(slow(slow.Feature=="DFA1",:),'Task');
+assert(isequal(d.Task,T.Task) && isequal(d.NMusicians,T.NPeople),'Unmatched DFA1 estimates.');
+L.DFA1CorrelationChange=d.MeanDeltaComparator;
+% Unweighted Rest across people differs from averaging the six matched Rest means.
+[~,~,id]=unique(E.PersonID(base));
+counts=struct;
+counts.RestEarly=mean(accumarray(id,values(base,3),[],@mean));
+counts.RestLate=mean(accumarray(id,values(base,4),[],@mean));
+counts.NRest=max(id);
+counts.NPairedEdges=numel(a);
+counts.NSixEdges=nnz(accumarray(findgroups(A.PersonID,A.Task),1)==6);
+counts.NTenEdges=nnz(accumarray(findgroups(A.PersonID,A.Task),1)==10);
+[files,first]=unique(E.File);
+[ok,map]=ismember(files,QC.File);
+assert(all(ok) && numel(files)==height(QC) && numel(unique(QC.File))==height(QC), ...
+    'Every recording requires a single Temporal coverage row.');
+channels=QC.NChannels(map);
+assert(all(isfinite(channels) & channels>=0),'Missing Temporal channel counts.');
+id=findgroups(E.PersonID(first));
+counts.Recordings=numel(files);
+counts.TemporalZero=nnz(channels==0);
+counts.TemporalOne=nnz(channels==1);
+counts.TemporalEligible=nnz(channels>=2);
+counts.MusiciansChangingTemporalCount=nnz(accumarray(id,channels,[],@max)~=accumarray(id,channels,[],@min));
+end
+
+function music2_extra_checks(OUT,P,progress,V,Q)
+% The same seven steps are run for fresh EEG and for the saved-window path.
+D=fullfile(OUT,'FULL_COHORT_ROBUSTNESS');
+src=fullfile(OUT,'UNIFIED_PUBLICATION','STATISTICAL_VALIDATION');
+if ~isfolder(Q),mkdir(Q);end
+T=music2_extra_read(fullfile(src,'PRIMARY_6p4s_50pct_COMPLETE_PRIMARY_RESULTS.csv'), ...
+    "TaskLabel",["Task","NPeople","MeanDeltaCS","CI_Low","CI_High","HolmFWERP"]);
+T=sortrows(T,'Task');
+assert(isequal(T.Task,(1:6)'),'Expected all six primary Rest comparisons.');
+A=music2_extra_read(fullfile(D,'SLOW_COMPARATORS','SLOW_MATCHED_CHANGES.csv'), ...
+    ["Feature","Edge","PersonID"],["Task","DeltaCS","DeltaComparator"]);
+A=A(A.Feature=="PowerAdjustedCS" & isfinite(A.DeltaCS) & isfinite(A.DeltaComparator),:);
+power=music2_extra_family(A,A.DeltaComparator,"Alpha and beta power adjusted",T.TaskLabel,0);
+slow=music2_extra_read(fullfile(D,'SLOW_COMPARATORS','SLOW_NETWORK_SUMMARY.csv'), ...
+    "Feature",["Task","NMusicians","MeanDeltaCS","MeanDeltaComparator"]);
+pw=sortrows(slow(slow.Feature=="PowerAdjustedCS",:),'Task');
+assert(isequal(pw.Task,T.Task) && all(abs(pw.MeanDeltaComparator-power.MeanDeltaCS)<1e-8) && ...
+    all(abs(pw.MeanDeltaCS-T.MeanDeltaCS)<1e-8),'Power-adjusted and primary windows do not match.');
+progress.update(1);
+B=music2_extra_read(fullfile(D,'COMMON_LENGTH_PAIRED_CHANGES.csv'), ...
+    ["PersonID","Edge"],["Task","FullDelta","TruncatedDelta"]);
+K=music2_extra_read(fullfile(D,'COMMON_LENGTH_SENSITIVITY.csv'), ...
+    strings(1,0),["Task","FirstK"]);
+k=unique(K.FirstK);
+assert(isscalar(k) && isfinite(k) && k>=P.RobustMinSamples && k==fix(k), ...
+    'Invalid common trajectory length.');
+% FullDelta contains every originally paired edge, including those that
+% become unavailable after truncation. Keep these two checks separate.
+subset=B(ismember(B.Edge,["F-C","F-P","F-O","C-P","C-O","P-O"]),:);
+six=music2_extra_family(subset,subset.FullDelta,"Six edges among F C P O",T.TaskLabel,6);
+B=B(isfinite(B.FullDelta) & isfinite(B.TruncatedDelta),:);
+duration=music2_extra_family(B,B.TruncatedDelta, ...
+    "First "+string(k)+" consecutive windows",T.TaskLabel,0);
+writetable([power;six;duration],fullfile(V,'Exploratory_exact_tests.csv'));
+progress.update(2);
+
+R=P.IAAFTReplicates;
+E=music2_extra_read(fullfile(D,'ALL_EDGES_ALL_GEOMETRIES.csv'), ...
+    ["File","Edge"],["Dyad","Musician","Task","WindowSeconds","Overlap","SignedCS", ...
+    "NWindows","PairedWindows","SurrogateP","AbsCS","NullMeanAbsCS","SurvivesShift"]);
+assert(~any(E.Dyad==9),'Dyad 9 must be excluded.');
+tested=E(isfinite(E.SurrogateP),:);
+E=E(abs(E.WindowSeconds-P.WindowSeconds)<1e-9 & ...
+    abs(E.Overlap-P.Overlap)<1e-12 & isfinite(E.SignedCS),:);
+assert(~isempty(E),'No finite primary CS edges to validate.');
+E.PersonID="D"+string(E.Dyad)+"_B"+string(E.Musician);
+fields=strings(1,0);
+if R>0,fields="IAAFTDelta_"+string(1:R);end
+W=music2_extra_read(fullfile(D,'MDEA_WINDOW_DIAGNOSTICS','CHANNEL_WINDOWS.csv'), ...
+    ["File","ROI"],["Window","ObservedDelta","Transitions","StartSample","WindowSamples","FsHz",fields]);
+progress.update(3);
+[X,H]=music2_extra_edges(W,E,fields,P.RobustMinSamples);
+med=median(W.ObservedDelta,'omitnan');
+clear W
+progress.update(4);
+QC=music2_extra_read(fullfile(D,'ALL_GROUP_QC.csv'),["File","Group"], ...
+    ["WindowSeconds","Overlap","NChannels"]);
+QC=QC(QC.Group=="Temporal" & QC.WindowSeconds==P.WindowSeconds & QC.Overlap==P.Overlap,:);
+[L,rate,counts]=music2_matched_levels(E,H,T,slow,QC);
+writetable(rate,fullfile(V,'Crossing_rate_exact_tests.csv'));
+writetable(L,fullfile(Q,'MatchedLevels.csv'));
+counts.NPrimaryEdges=height(E);
+counts.MaxEdgeReconstructionError=max(abs(X(:,1)-E.SignedCS));
+counts.MedianObservedDelta=med;
+progress.update(5);
+net=table();
+if R>0
+    [net,coverage]=music2_extra_networks(E,X,T);
+    writetable(net,fullfile(V,'Exploratory_IAAFT_networks.csv'));
+    writetable(coverage,fullfile(V,'IAAFT_NETWORK_COVERAGE.csv'));
+    assert(all(coverage.NOriginalEdges==coverage.NMatchedEdges) && ...
+        all(coverage.NMatchedMusicians==T.NPeople),'IAAFT networks differ in edge coverage.');
+end
+assert(isequal(power.NMusicians,T.NPeople) && isequal(six.NMusicians,T.NPeople) && ...
+    isequal(duration.NMusicians,T.NPeople) && isequal(rate.NMusicians,T.NPeople), ...
+    'The manuscript tables require matched musician counts across analyses.');
+progress.update(6);
+music2_paper_tables(Q,T,power,six,duration,net,rate,L,k);
+music2_paper_summary(Q,D,src,counts,tested,L,net,T,power,six,duration,rate,P);
+fid=fopen(fullfile(V,'EXPLORATORY_METHODS.txt'),'w');
+assert(fid>=0,'Could not open the exploratory methods file.');
+closer=onCleanup(@()fclose(fid)); %#ok<NASGU>
+fprintf(fid,['These checks are exploratory. The primary six task-versus-Rest results are unchanged.\n' ...
+    'Average paired signed changes across usable edges within each musician, then average musicians equally.\n' ...
+    'Power adjustment uses partial Spearman CS with alpha and beta power in both regions.\n' ...
+    'The fixed-edge check requires all six paired edges among F, C, P and O.\n' ...
+    'The common-duration check retains the first %d windows and the edges valid at both lengths.\n' ...
+    'Each two-sided test enumerates all 2^n musician sign patterns under sign symmetry and independence.\n' ...
+    'Compare absolute sums, counting ties within 2e-12. Require at least eight musicians for inference.\n' ...
+    'Apply Holm separately within each family of six Rest comparisons. Shared performances may induce dependence.\n'],k);
+if R>0
+    fprintf(fid,['\nFor each of %d IAAFT replicates, average channel exponents within each ROI and window.\n' ...
+        'Compute Spearman CS on the same paired windows and subtract the same musician and edge at Rest.\n' ...
+        'Use only paired edges with full observed and surrogate support across all replicates.\n' ...
+        'IAAFT_NETWORK_COVERAGE lists the original and matched sample sizes and reconstruction errors.\n' ...
+        'The mean surrogate change averages replicate-specific changes after computing CS.\n' ...
+        'Independent window and channel randomization disrupts shared samples and channel alignment.\n' ...
+        'These reference values cannot isolate nonlinear dynamics or quantify pure estimator noise.\n'],R);
+else
+    fprintf(fid,'\nIAAFT was disabled. No surrogate networks were estimated.\n');
+end
+fprintf(fid,['\nTable S2 uses partial Spearman correlation with an intercept and both regional crossing rates.\n' ...
+    'Rates are mean stripe transitions per second across channels with finite observed exponents.\n' ...
+    'This exploratory test has its own six-condition Holm correction. No power covariates enter it.\n' ...
+    'Table S3 uses signed correlations of the first and last floor((N-1)/2) consecutive windows.\n' ...
+    'The halves do not share EEG samples. Differences within a recording are descriptive.\n' ...
+    'Rest is matched separately to each task. The summary also reports Rest across all musicians once.\n' ...
+    'DFA1 refers to correlations between regional trajectories, not changes in the exponent itself.\n']);
+progress.update(7);
+end
+
+function music2_paper_tables(Q,T,power,six,duration,net,rate,L,k)
+% CSV columns retain numerical precision. Each TeX fragment is the corresponding
+% tabular* block, ready to place inside the manuscript's existing table float.
+n=T.NPeople;
+labels=T.TaskLabel;
+A=table(labels,n,T.MeanDeltaCS,T.CI_Low,T.CI_High,T.HolmFWERP, ...
+    power.MeanDeltaCS,power.HolmWithinSixP,'VariableNames', ...
+    {'Condition','N','MeanDeltaCS','BCaLow','BCaHigh','PrimaryHolmP', ...
+     'PowerAdjustedDeltaCS','PowerAdjustedHolmP'});
+h=["\setlength{\tabcolsep}{6pt}"
+    "\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrrrrr@{}}"
+    "\toprule"
+    "& & \multicolumn{3}{c}{Primary analysis} & \multicolumn{2}{c}{Power-adjusted analysis}\\"
+    "\cmidrule(lr){3-5}\cmidrule(l){6-7}"
+    "Condition & $n$ & Mean $\Delta CS$ & 95\% BCa interval & Holm $p$ & Mean $\Delta CS$ & Holm $p$\\"
+    "\midrule"];
+rows=labels+" & "+string(n)+" & $"+compose("%+.4f",T.MeanDeltaCS)+ ...
+    "$ & $["+compose("%.4f",T.CI_Low)+", "+compose("%.4f",T.CI_High)+ ...
+    "]$ & "+compose("%.4f",T.HolmFWERP)+" & $"+compose("%+.4f",power.MeanDeltaCS)+ ...
+    "$ & "+compose("%.4f",power.HolmWithinSixP)+"\\";
+music2_write_table(Q,'Table1',A,h,rows);
+if ~isempty(net)
+    Z=net{:,startsWith(net.Properties.VariableNames,'SurrogateDeltaCS_')};
+    assert(all(isfinite(Z(:))),'Incomplete IAAFT replicate means.');
+    lo=min(Z,[],2);hi=max(Z,[],2);
+    B=table(labels,n,six.MeanDeltaCS,six.HolmWithinSixP,duration.MeanDeltaCS, ...
+        duration.HolmWithinSixP,net.MeanSurrogateDeltaCS,lo,hi, ...
+        'VariableNames',{'Condition','N','SixEdgeDeltaCS','SixEdgeHolmP','FirstKDeltaCS', ...
+        'FirstKHolmP','IAAFTMean','IAAFTMin','IAAFTMax'});
+    h=["\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lr rr rr rr@{}}"
+        "\toprule"
+        "& &\multicolumn{2}{c}{Six shared edges} &\multicolumn{2}{c}{First "+string(k)+" windows} &\multicolumn{2}{c}{IAAFT surrogates}\\"
+        "\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(l){7-8}"
+        "Condition & $n$ & $\Delta\mathrm{CS}$ & $p_{\mathrm{H}}$ & $\Delta\mathrm{CS}$ & $p_{\mathrm{H}}$ & Mean $\Delta\mathrm{CS}$ & Range\\"
+        "\midrule"];
+    rows=labels+" & "+string(n)+" & $"+compose("%.4f",six.MeanDeltaCS)+ ...
+        "$ & $"+compose("%.5f",six.HolmWithinSixP)+"$ & $"+compose("%.4f",duration.MeanDeltaCS)+ ...
+        "$ & $"+compose("%.5f",duration.HolmWithinSixP)+"$ & $"+compose("%.4f",net.MeanSurrogateDeltaCS)+ ...
+        "$ & $["+compose("%.4f",lo)+", "+compose("%.4f",hi)+"]$\\";
+    music2_write_table(Q,'TableS1',B,h,rows);
+else
+    warning('Music2:NoIAAFT','IAAFT is disabled. Table S1 requires the default eight replicates.');
+end
+m=[n L.OriginalChange L.RateAdjustedChange rate.HolmWithinSixP];
+v=[m.' [NaN;mean(m(:,2));mean(m(:,3));NaN]];
+C=array2table(v,'VariableNames',[cellstr(labels(:))' {'Mean'}]);
+C=addvars(C,["n";"Unadjusted DeltaCS";"Rate-adjusted DeltaCS";"Rate-adjusted Holm p"], ...
+    'Before',1,'NewVariableNames','Measure');
+h=["\setlength{\tabcolsep}{3pt}"
+    "\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}"
+    "\toprule"
+    " & "+strjoin(labels.'," & ")+" & Mean\\"
+    "\midrule"];
+rows=["$n$ & "+strjoin(string(n).'," & ")+" & ---\\"
+    "Unadjusted $\Delta\mathrm{CS}$ & $"+strjoin(compose("%+.4f",v(2,:).').',"$ & $")+"$\\"
+    "Rate-adjusted $\Delta\mathrm{CS}$ & $"+strjoin(compose("%+.4f",v(3,:).').',"$ & $")+"$\\"
+    "Rate-adjusted $p_{\mathrm H}$ & $"+strjoin(compose("%.5f",rate.HolmWithinSixP).',"$ & $")+"$ & ---\\"];
+music2_write_table(Q,'TableS2',C,h,rows);
+names={'OriginalRest','OriginalTask','OriginalChange','EarlyRest','EarlyTask','EarlyChange', ...
+    'LateRest','LateTask','LateChange'};
+v=L{:,names};
+v=[v;mean(v,1)];
+D=[table([labels;"Mean"],[n;NaN],'VariableNames',{'Condition','N'}), ...
+    array2table(v,'VariableNames',names)];
+h=["\setlength{\tabcolsep}{3pt}"
+    "\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lr rrr rrr rrr@{}}"
+    "\toprule"
+    "& & \multicolumn{3}{c}{Full recording} & \multicolumn{3}{c}{Early portion} & \multicolumn{3}{c}{Late portion}\\"
+    "\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(l){9-11}"
+    "Condition & $n$ & Rest & Task & $\Delta\mathrm{CS}$ & Rest & Task & $\Delta\mathrm{CS}$ & Rest & Task & $\Delta\mathrm{CS}$\\"
+    "\midrule"];
+rows=D.Condition+" & "+[string(n);"---"];
+for j=1:9
+    fmt="%.4f";if mod(j,3)==0,fmt="%+.4f";end
+    rows=rows+" & $"+compose(fmt,v(:,j))+"$";
+end
+rows=rows+"\\";
+music2_write_table(Q,'TableS3',D,h,[rows(1:6);"\midrule";rows(7)]);
+end
+
+function music2_write_table(Q,name,A,headers,rows)
+assert(~any(contains(rows,["NaN","Inf","<missing>"])), ...
+    'Incomplete estimates in %s. Check window support and sample sizes.',name);
+writetable(A,fullfile(Q,[name '.csv']));
+sizeLine=strings(0,1);
+if ~strcmp(name,'TableS1'),sizeLine="\small";end
+lines=["\begingroup";sizeLine;headers(:);rows(:);"\bottomrule";"\end{tabular*}";"\endgroup"];
+writelines(lines,fullfile(Q,[name '.tex']));
+end
+
+function music2_paper_summary(Q,D,src,S,tested,L,net,T,power,six,duration,rate,P)
+% Keep means over condition estimates distinct from means over 60 edge cells
+% or thousands of individual recording/edge observations.
+G=music2_extra_read(fullfile(src,'GLOBAL_540_CONTRAST_FDR.csv'),strings(1,0), ...
+    ["WindowSeconds","Overlap","MeanDeltaCS","QwithinEdge","GlobalBH","GlobalBY"]);
+primary=abs(G.WindowSeconds-P.WindowSeconds)<1e-9 & abs(G.Overlap-P.Overlap)<1e-12;
+v=G.MeanDeltaCS(primary);
+S.NPrimaryCells=numel(v);S.PositivePrimaryCells=nnz(v>0);
+S.PrimaryCellMin=min(v);S.PrimaryCellMean=mean(v);S.PrimaryCellMax=max(v);
+S.MusicianMeanDeltaCS=mean(T.MeanDeltaCS);
+S.MusicianMeanPowerAdjusted=mean(power.MeanDeltaCS);
+S.MusicianMeanRateAdjusted=mean(rate.MeanDeltaCS);
+S.MusicianMeanSixEdges=mean(six.MeanDeltaCS);
+S.MusicianMeanFirstK=mean(duration.MeanDeltaCS);
+S.DFA1MeanCorrelationChange=mean(L.DFA1CorrelationChange);
+S.DFA1DecreasingConditions=nnz(L.DFA1CorrelationChange<0);
+S.MeanEarlyChange=mean(L.EarlyChange);S.MeanLateChange=mean(L.LateChange);
+S.SmallerLateChanges=nnz(L.LateChange<L.EarlyChange);
+S.TestableShifts=height(tested);S.RestShifts=nnz(tested.Task==0);
+S.SurvivingShifts=nnz(tested.SurvivesShift==1);
+S.SurvivingPercent=100*S.SurvivingShifts/S.TestableShifts;
+S.MeanAbsCS=mean(tested.AbsCS);S.MeanShiftAbsCS=mean(tested.NullMeanAbsCS);
+S.GridCells=height(G);S.PositiveGridCells=nnz(G.MeanDeltaCS>0);
+S.GridMean=mean(G.MeanDeltaCS);
+S.WithinEdgeBH=nnz(G.QwithinEdge<.05);S.GlobalBH=nnz(G.GlobalBH<.05);
+S.GlobalBY=nnz(G.GlobalBY<.05);
+for ws=P.SweepWindowSeconds
+    name=sprintf('MeanWindow%dp%ds',floor(ws),round(10*mod(ws,1)));
+    S.(name)=mean(G.MeanDeltaCS(abs(G.WindowSeconds-ws)<1e-9));
+end
+if ~isempty(net)
+    Z=net{:,startsWith(net.Properties.VariableNames,'SurrogateDeltaCS_')};
+    S.SurrogateTaskMeans=numel(Z);S.NegativeSurrogateTaskMeans=nnz(Z<0);
+    S.MeanSurrogateDeltaCS=mean(Z(:));
+    B=music2_extra_read(fullfile(D,'MDEA_WINDOW_DIAGNOSTICS','SERIES_SPREAD.csv'), ...
+        "Level","TrajectoryVarianceRatio");
+    ratio=B.TrajectoryVarianceRatio(B.Level=="ROI" & isfinite(B.TrajectoryVarianceRatio));
+    S.NRegionalVariances=numel(ratio);S.ObservedVarianceHigher=nnz(ratio<1);
+end
+writetable(struct2table(S),fullfile(Q,'Results.csv'));
+music2_paper_check(Q,S);
+end
+
+function music2_paper_check(Q,S)
+% Reference values are used only after all estimates have been computed and
+% written. This diagnostic never substitutes manuscript numbers for results.
+ref={ ...
+    'Recordings',108,0; 'NRest',16,0; 'NPrimaryEdges',836,0; 'NPairedEdges',712,0;
+    'NSixEdges',52,0; 'NTenEdges',40,0; 'TemporalZero',28,0; 'TemporalOne',33,0;
+    'MusiciansChangingTemporalCount',0,0; 'MedianObservedDelta',.5259,4;
+    'PrimaryCellMean',.1714,4; 'MusicianMeanDeltaCS',.1761,4;
+    'MusicianMeanPowerAdjusted',.1842,4; 'MusicianMeanRateAdjusted',.1929,4;
+    'MusicianMeanSixEdges',.1768,4; 'MusicianMeanFirstK',.2112,4;
+    'DFA1MeanCorrelationChange',-.0546,4; 'DFA1DecreasingConditions',6,0;
+    'MeanEarlyChange',.2044,4; 'MeanLateChange',.1381,4; 'SmallerLateChanges',5,0;
+    'RestEarly',.3802,4; 'RestLate',.4338,4;
+    'MeanWindow3p2s',.210,3; 'MeanWindow6p4s',.167,3; 'MeanWindow9p6s',.138,3;
+    'NPrimaryCells',60,0; 'PositivePrimaryCells',60,0; 'PrimaryCellMin',.027,3; 'PrimaryCellMax',.315,3;
+    'TestableShifts',7524,0; 'RestShifts',1116,0; 'SurvivingShifts',5761,0;
+    'MeanAbsCS',.539,3; 'MeanShiftAbsCS',.115,3; 'GridCells',540,0;
+    'PositiveGridCells',531,0; 'GridMean',.1717,4; 'WithinEdgeBH',285,0;
+    'GlobalBH',228,0; 'GlobalBY',71,0; 'SurrogateTaskMeans',48,0;
+    'NegativeSurrogateTaskMeans',48,0; 'MeanSurrogateDeltaCS',-.0555,4;
+    'NRegionalVariances',479,0; 'ObservedVarianceHigher',477,0};
+name=string(ref(:,1));expected=cell2mat(ref(:,2));digits=cell2mat(ref(:,3));
+actual=nan(size(expected));pass=false(size(expected));
+for j=1:numel(name)
+    if isfield(S,char(name(j)))
+        actual(j)=S.(char(name(j)));
+        pass(j)=round(actual(j),digits(j))==expected(j);
+    end
+end
+writetable(table(name,actual,expected,digits,pass,'VariableNames', ...
+    {'Metric','Computed','Reported','Decimals','Matches'}),fullfile(Q,'Revision8_checks.csv'));
+if ~all(pass)
+    warning('Music2:Reference','%d checks differ from revision 8. See Revision8_checks.csv.',nnz(~pass));
+end
+end
+
+function music2_collect_paper(OUT,Q,main,supp,P)
+% Collect the manuscript's aggregate exports by explicit names. Never
+% recursively publish a result tree with subject codes or checkpoints.
+D=fullfile(OUT,'FULL_COHORT_ROBUSTNESS');
+U=fullfile(OUT,'UNIFIED_PUBLICATION');
+V=fullfile(U,'STATISTICAL_VALIDATION');
+F=fullfile(Q,'figures');
+A=fullfile(Q,'analysis_tables');
+if ~isfolder(F),mkdir(F);end
+if ~isfolder(A),mkdir(A);end
+tables=["Table1","TableS2","TableS3"];
+if P.IAAFTReplicates>0,tables=[tables "TableS1"];end
+for name=tables
+    assert(isfile(fullfile(Q,name+".csv")) && isfile(fullfile(Q,name+".tex")), ...
+        'Missing manuscript table %s.',name);
+end
+music2_collect_csv(A,OUT,["EDGE_ORDER","ROI_DEFINITIONS"]);
+music2_collect_csv(A,D,["COMMON_LENGTH_SENSITIVITY","CS_CIRCULAR_SHIFT_NULL_SUMMARY", ...
+    "CS_VS_CONVENTIONAL_EEG_CORRELATION","EDGE_DENOMINATORS_BY_TASK", ...
+    "PLV_MATCHED_TASK_VS_REST_BY_GEOMETRY","RAW_EEG_MATCHED_TASK_VS_REST_BY_GEOMETRY", ...
+    "SIGNED_CS_MATCHED_TASK_VS_REST_BY_GEOMETRY","SPECTRAL_CONVENTIONAL_MATCHED_TASK_VS_REST", ...
+    "TASK_EFFECT_GEOMETRY_ROBUSTNESS_SUMMARY"]);
+music2_collect_csv(A,fullfile(D,'SLOW_COMPARATORS'), ...
+    ["SLOW_EDGE_TASK_MEANS","SLOW_EFFECT_PATTERN","SLOW_NETWORK_SUMMARY"]);
+music2_collect_csv(A,fullfile(D,'MDEA_WINDOW_DIAGNOSTICS'),["LAG_GRID","SPREAD_SUMMARY","WINDOW_SUMMARY"]);
+music2_collect_csv(A,V,["Exploratory_exact_tests","Crossing_rate_exact_tests","GLOBAL_540_CONTRAST_FDR", ...
+    "PRIMARY_6p4s_50pct_COMPLETE_PRIMARY_RESULTS","PRIMARY_6p4s_50pct_NETWORK_SIX_TASK_HOLM", ...
+    "PRIMARY_TEN_EDGE_SENSITIVITY"]);
+if P.IAAFTReplicates>0,music2_collect_csv(A,V,"Exploratory_IAAFT_networks");end
+if main
+    music2_collect_csv(A,D,"EFFECT_PATTERN_CORRESPONDENCE");
+    primary=fullfile(OUT,'FIGURES','MAIN');
+    music2_collect_csv(A,primary,["OBSERVED_EXAMPLES","FIG04_SCALE"]);
+    for j=1:8
+        file=sprintf('Fig%02d.pdf',j);
+        copyfile(fullfile(primary,'VECTOR_PDF',file),fullfile(F,file));
+    end
+end
+if supp
+    music2_collect_csv(A,fullfile(OUT,'UNIFIED_VALIDATION'), ...
+        ["MATCHED_STRIPE_SUMMARY","PRIMARY_SUPPLEMENT_EXACT_MATCH"]);
+    music2_collect_csv(A,fullfile(OUT,'STRIPE_SIZE_SENSITIVITY'), ...
+        ["STRIPE_CHOICE_DIAGNOSTICS","STRIPE_MATCHED_TASK_VS_REST"]);
+    music2_collect_csv(A,fullfile(OUT,'V15_ESTIMATOR_RENEWAL_DIAGNOSTICS'), ...
+        ["MU_FIT_QC_BY_STRIPE","STRIPE_DECISION_SUMMARY","V12_RENEWAL_CONTROL_CALIBRATION", ...
+        "V9_FACTORIAL_SUMMARY","S1_STRIPE_DIAGNOSTICS","S2_INTERVAL_ORDER","S2_RESIDUAL_LIFE","S2_CONTROLS"]);
+    names=["S01_MDEA_SCALING","S02_STRIPE_VALIDATION","S03_SURVIVAL_FITS", ...
+        "S04_MATCHED_STRIPE_CS","S05_RENEWAL_DEPENDENCE_AGING","S06_RENEWAL_CONTROLS","S07_GLOBAL_MULTIPLICITY"];
+    for name=names
+        file=name+".pdf";
+        copyfile(fullfile(U,'SUPPLEMENTARY',file),fullfile(F,file));
+    end
+end
+end
+
+function music2_collect_csv(dest,source,names)
+for name=names
+    file=name+".csv";
+    path=fullfile(source,file);
+    info=dir(path);
+    assert(isscalar(info) && info.bytes>0,'Missing or empty result %s.',path);
+    copyfile(path,fullfile(dest,file));
+end
+end
+
+function A=music2_extra_read(path,textVars,numVars)
+% Explicit types prevent automatic conversion of ROI codes or musician IDs.
+assert(isfile(path),'Required result table is missing: %s',path);
+opt=detectImportOptions(path,'Delimiter',',','VariableNamingRule','preserve');
+cols=cellstr([textVars,numVars]);
+assert(all(ismember(cols,opt.VariableNames)),'Unexpected result columns in %s.',path);
+if ~isempty(textVars),opt=setvartype(opt,cellstr(textVars),'string');end
+opt=setvartype(opt,cellstr(numVars),'double');
+opt.SelectedVariableNames=cols;
+A=readtable(path,opt);
+end
+
+function S=music2_extra_family(A,x,label,labels,required)
+% One musician contributes one scalar, independent of usable edge count.
+assert(height(A)==numel(x) && all(ismember(A.Task,1:6)),'Invalid sensitivity rows.');
+assert(numel(unique(A.PersonID+"|"+string(A.Task)+"|"+A.Edge))==height(A), ...
+    'Duplicate musician, task and edge in a sensitivity table.');
+S=table(repmat(string(label),6,1),(1:6)',string(labels(:)),zeros(6,1),zeros(6,1), ...
+    zeros(6,1),nan(6,1),nan(6,1),'VariableNames',{'Analysis','Task','TaskLabel', ...
+    'NMusicians','NPositive','NSignPatterns','MeanDeltaCS','ExactTwoSidedP'});
+for t=1:6
+    use=A.Task==t & isfinite(x);
+    if ~any(use),continue;end
+    [~,~,id]=unique(A.PersonID(use));
+    values=accumarray(id,x(use),[],@mean);
+    if required>0,values=values(accumarray(id,1)==required);end
+    n=numel(values);
+    assert(n<=16,'Unexpected sample size for the Music2 cohort.');
+    if n==0,continue;end
+    S.NMusicians(t)=n;
+    S.NPositive(t)=nnz(values>0);
+    S.MeanDeltaCS(t)=mean(values);
+    if n<8,continue;end
+    patterns=2^n;
+    masks=uint32((0:patterns-1)');
+    sums=zeros(patterns,1);
+    for j=1:n
+        sums=sums+(2*double(bitget(masks,j))-1).*values(j);
+    end
+    S.NSignPatterns(t)=patterns;
+    S.ExactTwoSidedP(t)=nnz(abs(sums)>=abs(sum(values))-2e-12)/patterns;
+end
+S.HolmWithinSixP=final_holm(S.ExactTwoSidedP);
+end
+
+function [X,H]=music2_extra_edges(W,E,fields,minN)
+% Columns of X are observed CS followed by one CS per IAAFT replicate.
+% Average within-window channel estimates first, then rank the trajectories.
+[~,~,edges,I,J,~,codes]=music2_regions();
+[ok,edge]=ismember(E.Edge,string(edges));
+assert(all(ok),'Unrecognized primary edge label.');
+[ok,region]=ismember(W.ROI,string(codes));
+assert(all(ok) && all(isfinite(W.Window) & W.Window>=1 & W.Window==fix(W.Window)), ...
+    'Invalid ROI or window in channel diagnostics.');
+[files,~,file]=unique(W.File);
+[known,rec]=ismember(E.File,files);
+assert(all(known),'A primary recording is absent from the channel diagnostics.');
+[group,f,g,w]=findgroups(file,region,W.Window);
+valid=isfinite(W.ObservedDelta);
+n=numel(f);
+counts=accumarray(group(valid),1,[n 1]);
+Y=nan(n,numel(fields)+1);
+names=["ObservedDelta",fields];
+for j=1:numel(names)
+    v=W.(char(names(j)));
+    keep=valid & isfinite(v);
+    received=accumarray(group(keep),1,[n 1]);
+    total=accumarray(group(keep),v(keep),[n 1]);
+    ok=counts>0 & received==counts;
+    Y(ok,j)=total(ok)./counts(ok);
+end
+nc=size(Y,2);
+X=nan(height(E),nc);
+H=nan(height(E),4);
+if nargout>1
+    % Compute the regional mean before dividing by the fixed window duration.
+    % Taking the mean of floating point channel rates can break exact rank ties.
+    assert(all(isfinite(W.Transitions(valid)) & W.Transitions(valid)>=0), ...
+        'A contributing channel lacks its stripe count.');
+    width=accumarray(file,W.WindowSamples,[],@min);
+    fs=accumarray(file,W.FsHz,[],@min);
+    assert(all(width(file)==W.WindowSamples & fs(file)==W.FsHz & fs(file)>0), ...
+        'Channel windows differ in duration within a recording.');
+    step=round(width/2);
+    assert(all(W.StartSample==1+(W.Window-1).*step(file)), ...
+        'Expected consecutive windows with 50 percent primary overlap.');
+    total=accumarray(group(valid),W.Transitions(valid),[n 1]);
+    Y(:,nc+1)=(total./counts)./(width(f)./fs(f));
+end
+for k=1:numel(files)
+    rows=(f==k);
+    N=max(w(rows));
+    Z=nan(N*5,size(Y,2));
+    Z(sub2ind([N 5],w(rows),g(rows)),:)=Y(rows,:);
+    Z=reshape(Z,N,5,size(Y,2));
+    for i=find(rec==k)'
+        a=reshape(Z(:,I(edge(i)),:),N,[]);
+        b=reshape(Z(:,J(edge(i)),:),N,[]);
+        mask=isfinite(a(:,1)) & isfinite(b(:,1));
+        if nnz(mask)<minN,continue;end
+        if nargout>1
+            starts=1+(0:N-1)'*step(k);
+            [u,v,z,m]=music2_rate_halves([a(:,1) b(:,1)],[a(:,end) b(:,end)],starts,width(k),minN);
+            H(i,:)=[u v z m];
+        end
+        usable=all(isfinite(a(mask,1:nc)) & isfinite(b(mask,1:nc)),1);
+        for j=find(usable(:))'
+            X(i,j)=music2_sweep_spearman(a(mask,j),b(mask,j));
+        end
+    end
+end
+assert(all(isfinite(X(:,1))) && max(abs(X(:,1)-E.SignedCS))<1e-8, ...
+    'Reconstructed CS differs from the primary edges. Verify that the inputs come from the same run.');
+end
+
+function [N,C]=music2_extra_networks(E,X,T)
+% Match task to Rest by musician and edge before averaging. The full
+% reconstruction is checked before any incomplete surrogate pairs are removed.
+key=E.PersonID+"|"+E.Edge;
+assert(numel(unique(key+"|"+string(E.Task)))==height(E),'Nonunique primary edge rows.');
+base=find(E.Task==0);
+[paired,idx]=ismember(key,key(base));
+a=find(paired & E.Task>0);
+change=X(a,:)-X(base(idx(a)),:);
+R=size(X,2)-1;
+values=nan(6,1+R);
+C=T(:,{'Task','TaskLabel'});
+C.NOriginalMusicians=zeros(6,1);
+C.NMatchedMusicians=zeros(6,1);
+C.NOriginalEdges=zeros(6,1);
+C.NMatchedEdges=zeros(6,1);
+C.ReconstructedDeltaCS=nan(6,1);
+C.MaxAbsRecordingCSError=repmat(max(abs(X(:,1)-E.SignedCS)),6,1);
+for t=1:6
+    rows=find(E.Task(a)==t);
+    C.NOriginalEdges(t)=numel(rows);
+    if isempty(rows)
+        assert(T.NPeople(t)==0 && ~isfinite(T.MeanDeltaCS(t)),'Missing primary task pairs.');
+        continue
+    end
+    [~,~,id]=unique(E.PersonID(a(rows)));
+    primary=accumarray(id,change(rows,1),[],@mean);
+    C.NOriginalMusicians(t)=numel(primary);
+    C.ReconstructedDeltaCS(t)=mean(primary);
+    assert(numel(primary)==T.NPeople(t) && abs(mean(primary)-T.MeanDeltaCS(t))<1e-8, ...
+        'The reconstructed task %d estimate differs from the primary result.',t);
+    rows=rows(all(isfinite(change(rows,:)),2));
+    C.NMatchedEdges(t)=numel(rows);
+    if isempty(rows),continue;end
+    [~,~,id]=unique(E.PersonID(a(rows)));
+    C.NMatchedMusicians(t)=max(id);
+    for j=1:size(change,2)
+        values(t,j)=mean(accumarray(id,change(rows,j),[],@mean));
+    end
+end
+N=T(:,{'Task','TaskLabel'});
+N.ObservedDeltaCS=values(:,1);
+for j=1:R
+    N.(sprintf('SurrogateDeltaCS_%d',j))=values(:,j+1);
+end
+N.MeanSurrogateDeltaCS=mean(values(:,2:end),2);
+N.ObservedMinusMeanReference=N.ObservedDeltaCS-N.MeanSurrogateDeltaCS;
+end
+
+function music2_test_extra()
+% Small deterministic tests for exact tails, matching and missing replicates.
+labels="T"+string((1:6)');
+[id,task,e]=ndgrid(1:8,1:6,1:6);
+A=table("P"+string(id(:)),task(:),"E"+string(e(:)), ...
+    'VariableNames',{'PersonID','Task','Edge'});
+d=ones(height(A),1);
+S=music2_extra_family(A,d,"Test",labels,6);
+assert(all(S.NSignPatterns==256 & S.ExactTwoSidedP==2/256 & S.HolmWithinSixP==12/256));
+d(1)=NaN;
+S=music2_extra_family(A,d,"Test",labels,6);
+assert(S.NMusicians(1)==7 && isnan(S.ExactTwoSidedP(1)) && S.NMusicians(2)==8);
+S=music2_extra_family(A,zeros(size(d)),"Test",labels,0);
+assert(all(S.ExactTwoSidedP==1 & S.HolmWithinSixP==1));
+
+% With two channels per ROI, ranks are identical at Rest and opposite
+% in each task. The second surrogate reverses the direction of every edge.
+file="rec"+string((0:6)');
+E=table(file,repmat("F-C",7,1),(0:6)',[1;-ones(6,1)],repmat("P1",7,1), ...
+    'VariableNames',{'File','Edge','Task','SignedCS','PersonID'});
+[record,roi,window,channel]=ndgrid(1:7,1:2,1:8,1:2);
+codes=["F";"C"];
+x=window(:).*(1-2*double(roi(:)==2 & record(:)>1))+.1*channel(:);
+W=table(file(record(:)),codes(roi(:)),window(:),x,x,x.*(1-2*double(roi(:)==2)),x, ...
+    'VariableNames',{'File','ROI','Window','ObservedDelta','IAAFTDelta_1','IAAFTDelta_2','IAAFTDelta_3'});
+W.IAAFTDelta_3(find(W.File=="rec3",1))=NaN;
+X=music2_extra_edges(W,E,"IAAFTDelta_"+string(1:3),8);
+T=table((1:6)',labels,ones(6,1),-2*ones(6,1), ...
+    'VariableNames',{'Task','TaskLabel','NPeople','MeanDeltaCS'});
+[N,C]=music2_extra_networks(E,X,T);
+assert(abs(N.ObservedDeltaCS(1)+2)<1e-10 && abs(N.SurrogateDeltaCS_2(1)-2)<1e-10);
+assert(abs(N.MeanSurrogateDeltaCS(1)+2/3)<1e-10 && isnan(N.MeanSurrogateDeltaCS(3)));
+assert(C.NMatchedEdges(3)==0 && C.NOriginalEdges(3)==1 && sum(C.NMatchedEdges)==5);
+end
+
+function music2_test_revision8(folder)
+% Check the regression independently, including tied rates and an odd/even
+% split. Altering discarded central windows must not change either half.
+rs=RandStream('mt19937ar','Seed',83271);
+for n=[19 20]
+    start=1+(0:n-1)'*5;
+    r=randi(rs,6,n,2);d=randn(rs,n,2)+.4*r;
+    [rho,a,b,k]=music2_rate_halves(d,r,start,10,8);
+    prec=inv(corrcoef(tiedrank([d r]))); %#ok<MINV>
+    ref=-prec(1,2)/sqrt(prec(1,1)*prec(2,2));
+    assert(abs(rho-ref)<1e-10 && k==9,'Incorrect partial rank correlation.');
+    d(k+1:n-k,:)=1e4;
+    [~,a2,b2]=music2_rate_halves(d,r,start,10,8);
+    assert(a==a2 && b==b2 && isnan(music2_rate_halves(d,[r(:,1),r(:,1)],start,10,8)));
+end
+
+% A small complete cohort exercises the actual CSV reader, grouping, edge
+% reconstruction, exact tests and all four publication-table writers.
+root=fullfile(folder,'table_test');
+D=fullfile(root,'FULL_COHORT_ROBUSTNESS');
+V=fullfile(root,'UNIFIED_PUBLICATION','STATISTICAL_VALIDATION');
+Q=fullfile(root,'paper');
+Wdir=fullfile(D,'MDEA_WINDOW_DIAGNOSTICS');S=fullfile(D,'SLOW_COMPARATORS');
+mkdir(V);mkdir(S);mkdir(Wdir);
+P=music2_parameters(Music2_settings(),false);P.IAAFTReplicates=8;
+[~,~,edges,I,J,~,roi]=music2_regions();
+edges=string(edges(5:10));I=I(5:10)-1;J=J(5:10)-1;roi=string(roi(2:5));
+[fid,task]=ndgrid(1:8,0:6);
+id=fid(:);task=task(:);m=numel(id);
+file="file"+string((1:m)');
+[record,region,w,c]=ndgrid(1:m,1:4,1:19,1:2);
+v=randn(rs,m,4,19,2);
+W=table(file(record(:)),reshape(roi(region(:)),[],1),w(:),v(:), ...
+    randi(rs,6,numel(c),1),1+5*(w(:)-1),10*ones(numel(c),1),20*ones(numel(c),1), ...
+    'VariableNames',{'File','ROI','Window','ObservedDelta','Transitions','StartSample','WindowSamples','FsHz'});
+for j=1:8
+    W.(sprintf('IAAFTDelta_%d',j))=randn(rs,height(W),1);
+end
+writetable(W,fullfile(Wdir,'CHANNEL_WINDOWS.csv'));
+v=mean(v,4);q=nan(m,6);
+for j=1:m
+    for e=1:6
+        q(j,e)=music2_sweep_spearman(v(j,I(e),:),v(j,J(e),:));
+    end
+end
+[f,e]=ndgrid(1:m,1:6);f=f(:);e=e(:);p=ones(size(f));
+E=table(file(f),reshape(edges(e),[],1),ceil(id(f)/2),1+mod(id(f)-1,2),task(f), ...
+    6.4*p,.5*p,q(:),19*p,19*p,.1*p,abs(q(:)),.1*p,0*p, ...
+    'VariableNames',{'File','Edge','Dyad','Musician','Task','WindowSeconds','Overlap', ...
+    'SignedCS','NWindows','PairedWindows','SurrogateP','AbsCS','NullMeanAbsCS','SurvivesShift'});
+writetable(E,fullfile(D,'ALL_EDGES_ALL_GEOMETRIES.csv'));
+F=table(file,repmat("Temporal",m,1),6.4*ones(m,1),.5*ones(m,1),zeros(m,1), ...
+    'VariableNames',{'File','Group','WindowSeconds','Overlap','NChannels'});
+writetable(F,fullfile(D,'ALL_GROUP_QC.csv'));
+mask=task(f)>0;
+b=id(f(mask))+(e(mask)-1)*m;
+x=q(mask)-q(b);
+A=table("M"+string(id(f(mask))),E.Edge(mask),E.Task(mask),x,x, ...
+    'VariableNames',{'PersonID','Edge','Task','FullDelta','TruncatedDelta'});
+writetable(A,fullfile(D,'COMMON_LENGTH_PAIRED_CHANGES.csv'));
+A.Properties.VariableNames(4:5)={'DeltaCS','DeltaComparator'};
+A.Feature=repmat("PowerAdjustedCS",height(A),1);
+writetable(A,fullfile(S,'SLOW_MATCHED_CHANGES.csv'));
+t=(1:6)';o=ones(6,1);mu=accumarray(A.Task,x,[],@mean);
+T=table(t,"T"+string(t),8*o,mu,mu-.1,mu+.1,.01*o,'VariableNames', ...
+    {'Task','TaskLabel','NPeople','MeanDeltaCS','CI_Low','CI_High','HolmFWERP'});
+writetable(T,fullfile(V,'PRIMARY_6p4s_50pct_COMPLETE_PRIMARY_RESULTS.csv'));
+writetable(table(t,19*o,'VariableNames',{'Task','FirstK'}),fullfile(D,'COMMON_LENGTH_SENSITIVITY.csv'));
+B=table(t,repmat("PowerAdjustedCS",6,1),8*o,mu,mu, ...
+    'VariableNames',{'Task','Feature','NMusicians','MeanDeltaCS','MeanDeltaComparator'});
+C=B;C.Feature(:)="DFA1";
+writetable([B;C],fullfile(S,'SLOW_NETWORK_SUMMARY.csv'));
+G=table(6.4*o,.5*o,mu,.1*o,.2*o,.3*o,'VariableNames', ...
+    {'WindowSeconds','Overlap','MeanDeltaCS','QwithinEdge','GlobalBH','GlobalBY'});
+writetable(G,fullfile(V,'GLOBAL_540_CONTRAST_FDR.csv'));
+writetable(table("ROI",.5,'VariableNames',{'Level','TrajectoryVarianceRatio'}),fullfile(Wdir,'SERIES_SPREAD.csv'));
+% A synthetic cohort deliberately does not match the published reference.
+state=warning('off','Music2:Reference');
+clean=onCleanup(@()warning(state)); %#ok<NASGU>
+progress=struct('update',@(~) []);
+music2_extra_checks(root,P,progress,V,Q);
+for name=["Table1","TableS1","TableS2","TableS3"]
+    text=fileread(fullfile(Q,name+".tex"));
+    assert(contains(text,'\bottomrule') && ~contains(text,'NaN') && isfile(fullfile(Q,name+".csv")));
+end
+L=readtable(fullfile(Q,'MatchedLevels.csv'));
+assert(max(abs(L.OriginalChange-mu))<1e-9 && all(isfinite(L.RateAdjustedChange)));
+assert(max(abs(L.EarlyChange-L.EarlyTask+L.EarlyRest))<1e-9);
+end
+
+%% Automatic result archive
+
+function archivePath=music2_zip_results(OUT,progress)
+% Close the diary and all result files before calling this helper.
+% Keep the result tree intact. A later run gets a new, numbered ZIP.
+assert(usejava('jvm'),'Music2:ZipJVM', ...
+    'ZIP verification needs the bundled Java runtime. The result folder is intact.');
+[ok,info]=fileattrib(char(OUT));
+assert(ok && isscalar(info) && info.directory,'Music2:ZipFolder', ...
+    'Expected one existing Music2 output folder.');
+rootObject=java.io.File(info.Name);
+assert(~java.nio.file.Files.isSymbolicLink(rootObject.toPath()), ...
+    'Music2:ZipLink','Choose the actual run folder instead of a link.');
+root=char(rootObject.getCanonicalPath());
+[parent,base,ext]=fileparts(root);
+runName=[base ext];
+assert(~isempty(parent) && ~isempty(runName),'Music2:ZipFolder','Cannot archive a drive root.');
+[relative,bytes,mtime]=music2_zip_inventory(root,runName);
+assert(~isempty(relative),'Music2:ZipEmpty','No output files in %s.',root);
+progress.update(1);
+
+% Explicit paths relative to the run's parent retain a single top-level
+% folder, even for an output root containing other results or raw EEG.
+stage=[tempname(parent) '.zip'];
+removePartial=onCleanup(@()music2_remove_zip_stage(stage)); %#ok<NASGU>
+zip(stage,relative,parent);
+progress.update(2);
+music2_verify_zip(stage,relative,bytes);
+[after,afterBytes,afterTime]=music2_zip_inventory(root,runName);
+assert(isequal(relative,after) && isequal(bytes,afterBytes) && isequal(mtime,afterTime), ...
+    'Music2:ZipChanged','Results changed while archiving. Retry with the result files closed.');
+
+archivePath=[root '.zip'];
+number=0;
+while isfile(archivePath) || isfolder(archivePath)
+    number=number+1;
+    archivePath=sprintf('%s_%02d.zip',root,number);
+end
+[ok,msg]=movefile(stage,archivePath);
+assert(ok,'Music2:ZipMove','Could not publish the verified ZIP. %s',msg);
+progress.update(3);
+end
+
+function [relative,bytes,mtime]=music2_zip_inventory(root,runName)
+% Walk one level at a time so links are checked before descending.
+folders={root};relative=cell(0,1);bytes=zeros(0,1);mtime=zeros(0,1);
+while ~isempty(folders)
+    folder=folders{end};folders(end)=[];
+    entries=dir(fullfile(folder,'*'));
+    for k=1:numel(entries)
+        item=entries(k);
+        if strcmp(item.name,'.') || strcmp(item.name,'..'),continue;end
+        path=fullfile(folder,item.name);
+        file=java.io.File(path);
+        canonical=char(file.getCanonicalPath());
+        same=strcmp(path,canonical);
+        if ispc,same=strcmpi(path,canonical);end
+        assert(same && ~java.nio.file.Files.isSymbolicLink(file.toPath()), ...
+            'Music2:ZipLink','A link was found in the results. Cannot archive %s.',path);
+        if item.isdir
+            folders{end+1}=path; %#ok<AGROW>
+        else
+            assert(file.isFile() && file.canRead(),'Music2:ZipInput','Cannot read %s.',path);
+            name=fullfile(runName,path(numel(root)+2:end));
+            assert(~contains(name,{'*','?'}),'Music2:ZipName','Unexpected wildcard in %s.',name);
+            relative{end+1,1}=name; %#ok<AGROW>
+            bytes(end+1,1)=item.bytes; %#ok<AGROW>
+            mtime(end+1,1)=item.datenum; %#ok<AGROW>
+        end
+    end
+end
+[relative,order]=sort(relative);
+bytes=bytes(order);mtime=mtime(order);
+end
+
+function music2_verify_zip(path,relative,bytes)
+% Verify the central directory against every original file. Read the
+% compressed payloads as streams so large runs need no extraction folder.
+expected=strrep(relative,filesep,'/');
+index=containers.Map(expected,num2cell((1:numel(expected))'));
+seen=false(numel(bytes),1);
+central=java.util.zip.ZipFile(path);
+closeCentral=onCleanup(@()central.close()); %#ok<NASGU>
+input=java.io.BufferedInputStream(java.io.FileInputStream(path),131072);
+stream=java.util.zip.ZipInputStream(input);
+closeStream=onCleanup(@()stream.close()); %#ok<NASGU>
+nEntries=0;
+while true
+    entry=stream.getNextEntry();
+    if isempty(entry),break;end
+    nEntries=nEntries+1;
+    % closeEntry drains the compressed data and verifies its CRC.
+    stream.closeEntry();
+    if entry.isDirectory(),continue;end
+    name=strrep(char(entry.getName()),'\','/');
+    assert(isKey(index,name),'Music2:ZipPayload','Unexpected ZIP payload %s.',name);
+    j=index(name);
+    stored=central.getEntry(char(entry.getName()));
+    assert(~seen(j) && ~isempty(stored) && double(entry.getSize())==bytes(j) && ...
+        double(stored.getSize())==bytes(j) && entry.getCrc()==stored.getCrc(), ...
+        'Music2:ZipPayload','Unreadable ZIP payload %s.',name);
+    seen(j)=true;
+end
+assert(all(seen) && nEntries==double(central.size()),'Music2:ZipPayload', ...
+    'Could not verify every archived file.');
+end
+
+function music2_remove_zip_stage(path)
+if isfile(path),delete(path);end
+end
+
+function music2_test_zip()
+% Synthetic nested files, duplicate basenames, an empty file and a sibling
+% that must stay out of the archive. Repeat to test non-destructive naming.
+work=tempname;mkdir(work);
+cleanup=onCleanup(@()rmdir(work,'s')); %#ok<NASGU>
+root=fullfile(work,'Music2 test');
+mkdir(root);mkdir(fullfile(root,'CHECKPOINTS'));
+x=uint8([0 7 19 127 255]);
+save(fullfile(root,'CHECKPOINTS','block.mat'),'x');
+fid=fopen(fullfile(root,'block.mat'),'wb');fwrite(fid,x,'uint8');fclose(fid);
+fid=fopen(fullfile(root,'empty.txt'),'w');fclose(fid);
+fid=fopen(fullfile(work,'outside.txt'),'w');fprintf(fid,'outside');fclose(fid);
+probe=struct('update',@(~)[]);
+a=music2_zip_results(root,probe);
+b=music2_zip_results(root,probe);
+testDir=java.io.File(root);
+expected=char(testDir.getCanonicalPath());
+assert(strcmp(a,[expected '.zip']) && strcmp(b,[expected '_01.zip']) && isfile(a) && isfile(b));
+extract=fullfile(work,'unpacked');mkdir(extract);
+unzip(a,extract);
+f=dir(fullfile(extract,'**','*'));
+assert(sum(~[f.isdir])==3,'The archive should contain exactly three files.');
+unpacked=fullfile(extract,'Music2 test');
+assert(isfile(fullfile(unpacked,'empty.txt')));
+saved=load(fullfile(unpacked,'CHECKPOINTS','block.mat'),'x');
+assert(isequal(saved.x,x) && isfile(fullfile(root,'CHECKPOINTS','block.mat')));
+fid=fopen(fullfile(unpacked,'block.mat'),'rb');raw=fread(fid,Inf,'*uint8');fclose(fid);
+assert(isequal(raw(:),x(:)) && isfile(fullfile(work,'outside.txt')));
+end
+
+% MIT License
+% 
+% Copyright (c) 2026 Korosh Mahmoodi
+% 
+% Permission is hereby granted, free of charge, to any person obtaining a copy
+% of this software and associated documentation files (the "Software"), to deal
+% in the Software without restriction, including without limitation the rights
+% to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+% copies of the Software, and to permit persons to whom the Software is
+% furnished to do so, subject to the following conditions:
+% 
+% The above copyright notice and this permission notice shall be included in all
+% copies or substantial portions of the Software.
+% 
+% THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+% IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+% FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+% AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+% LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+% OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+% SOFTWARE.
