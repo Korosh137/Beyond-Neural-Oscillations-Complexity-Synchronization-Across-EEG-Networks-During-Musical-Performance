@@ -1,10 +1,17 @@
-function [delta, Info] = MDEA(Data, Stripesize, Rule, ST, EN, PLOT)
-% MDEA  Robust Modified Diffusion Entropy Analysis.
+function [delta, Info] = MDEAcorrected(Data, Stripesize, Rule, ST, EN, PLOT)
+% MDEACORRECTED  Estimate a scaling exponent from stripe transitions.
+%   [delta, Info] = MDEAcorrected(Data, Stripesize, Rule, ST, EN, PLOT)
 %
-%   delta = MDEA(Data, Stripesize, Rule, ST, EN, PLOT)
-%   [delta, Info] = MDEA(...)
+%   For the primary analysis, pass one channel from a 6.4 s window
+%   (3,277 samples at 512 Hz). The function normalizes each window internally.
+%   [delta, Info] = MDEAcorrected(window,0.18,1,0.20,0.80,0);
 %
-% This revised version preserves the logic of the original MDEA function:
+%   Info.StartEvent lists the sample indices of genuine stripe transitions.
+%   Use Info.NumEvents to count them. Info.Event(1) initializes the walk and
+%   is excluded from that count. The entropy fit retains repeated lag values
+%   and uses indices 8 through 31 of the 39-entry grid for this window.
+%
+%   The estimator follows these steps
 %   1) normalize Data to [0,1]
 %   2) detect events when the signal changes amplitude stripe
 %   3) construct a diffusion trajectory according to Rule
@@ -17,7 +24,7 @@ function [delta, Info] = MDEA(Data, Stripesize, Rule, ST, EN, PLOT)
 %   Rule       :  1  -> +1 at each event and cumulative sum
 %                -1  -> random +/-1 at each event and cumulative sum
 %                 0  -> random +/-1 state between events and cumulative sum
-%   ST, EN     : fractional positions (0..1) selecting the linear-fit region.
+%   ST, EN     : fractions of the lag-vector length, rounded to inclusive indices.
 %                Example: ST=0.2, EN=0.8.
 %   PLOT       : 1 to show the signal and MDEA entropy fit; 0 otherwise.
 %

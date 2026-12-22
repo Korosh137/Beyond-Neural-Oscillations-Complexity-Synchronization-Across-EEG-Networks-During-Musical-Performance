@@ -1,15 +1,24 @@
 function R = CS_reliability_test_scaling_series_Strength(X, Y, PLOT, varargin)
+% CS_RELIABILITY_TEST_SCALING_SERIES_STRENGTH  Diagnose a pair of trajectories.
 % Korosh Mahmoodi
-% CS reliability test for two local scaling-exponent time series X and Y.
 %
-% PURPOSE
-%   Given two scaling time series, e.g. MDEA delta_X(t) and delta_Y(t),
-%   test whether their Complexity Synchronization (CS = correlation) is
-%   reliable after accounting for overlap-induced autocorrelation.
+%   R = CS_reliability_test_scaling_series_Strength(deltaX,deltaY,1); % plot
+%   R = CS_reliability_test_scaling_series_Strength(deltaX,deltaY,0); % quiet
+%
+%   This optional diagnostic computes Pearson correlation on paired finite
+%   values. It examines autocorrelation, circular shifts, phase randomization
+%   of the scaling trajectories and a moving block bootstrap. R.reliable
+%   summarizes the selected diagnostic criteria for this pair.
+%
+%   The manuscript uses signed Spearman correlations of regional scaling
+%   trajectories. Its eight IAAFT surrogate networks are reconstructed from
+%   randomized EEG channel windows. The study tests observed minus surrogate
+%   changes by musician-level sign flips with Holm correction across the six
+%   conditions. Run the main analysis for those results.
 %
 % MAIN OUTPUTS
 %   R.CS                 observed Pearson correlation between X and Y
-%   R.N                  number of delta points
+%   R.N                  number of paired finite values
 %   R.ac1_X, R.ac1_Y     lag-1 autocorrelation of X and Y
 %   R.tau_X, R.tau_Y     integrated autocorrelation time estimates
 %   R.Neff_lag1          effective N using lag-1 correction
@@ -20,14 +29,9 @@ function R = CS_reliability_test_scaling_series_Strength(X, Y, PLOT, varargin)
 %   R.p_circshift        surrogate p-value from circular shifts
 %   R.p_phase            surrogate p-value from phase-randomized surrogates
 %   R.CI_block           moving block bootstrap CI for CS
-%   R.reliable           final YES/NO decision
+%   R.reliable           whether the selected diagnostic criteria are met
 %   R.reasons            reasons for the decision
 %
-% USAGE
-%   R = CS_reliability_test_scaling_series(deltaX, deltaY, 1);  % plot
-%   R = CS_reliability_test_scaling_series(deltaX, deltaY, 0);  % no plot
-%
-
 % PLOT input
 %   PLOT = 1 creates diagnostic plots.
 %   PLOT = 0 suppresses diagnostic plots.
@@ -44,7 +48,8 @@ function R = CS_reliability_test_scaling_series_Strength(X, Y, PLOT, varargin)
 %   'ReliabilityStrength' []         alias for Strength
 %
 % NOTES
-%   This code does NOT need Statistics Toolbox.
+%   Set rng before calling to repeat the random draws.
+%   The diagnostic runs without the Statistics Toolbox.
 %   It is intended for short scaling series, N ~ 100 to 200.
 
 %% ---------------- Parse inputs ----------------

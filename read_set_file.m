@@ -1,29 +1,21 @@
 function [data, fs, times, chanlocs, EEG] = read_set_file(setFile)
-% read_set_no_eeglab
-% Standalone reader for many EEGLAB .set files WITHOUT EEGLAB.
+% READ_SET_FILE  Read a preprocessed Music2 recording without EEGLAB.
+%   [data, fs, times, chanlocs, EEG] = read_set_file(setFile)
 %
-% INPUT:
-%   setFile : full path to .set file
+%   The .set file must be in MATLAB format. If EEG.data names a companion
+%   .fdt file, keep it beside the .set file. The reader expects little-endian
+%   float32 samples in the .fdt file.
 %
-% OUTPUT:
-%   data     : EEG data array [nbchan x pnts x trials]
-%   fs       : sampling rate
-%   times    : time vector (if available)
-%   chanlocs : channel locations (if available)
-%   EEG      : loaded EEG struct
+%   data contains channels by samples, with trials along dimension 3 for
+%   epoched recordings. fs is the recorded sampling rate in Hz. The reader
+%   leaves the original EEG structure intact, so EEG.data may be a filename.
+%   times uses EEG.times when present (usually ms), or the units of xmin and
+%   xmax (usually seconds) when reconstructed. Missing metadata return [].
 %
-% NOTES:
-% - Works for many .set files saved as MATLAB structs.
-% - Supports embedded data or external .fdt binary data.
-% - Does NOT reproduce all EEGLAB behavior.
-% - Assumes .fdt data are stored as float32 in little-endian order,
-%   which is the common EEGLAB case.
-%
-% Example:
-%   [data, fs, times, chanlocs, EEG] = read_set_no_eeglab('myfile.set');
-%   x = squeeze(data(1,:,1));
-%   t = times / 1000;   % if times are in ms
-%   plot(t, x)
+%   Example for the first musician's Rest recording in dyad 1
+%   [data, fs] = read_set_file('D01_B01_T00_ICApruned.set');
+%   window = data(1,1:round(6.4*fs),1);
+%   [delta, info] = MDEAcorrected(window,0.18,1,0.20,0.80,0);
 
     if nargin < 1 || isempty(setFile)
         error('You must provide the path to a .set file.');
